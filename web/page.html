@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Part of a modified version of NetHack, 2026-12-28; see LICENSE. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0d0a0c">
+<meta name="description" content="BloodHack: NetHack's dungeon in the Blood programming language. Plays in the browser and saves on this device.">
+<title>BloodHack</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%238e2327'/%3E%3Ctext x='16' y='23' font-family='monospace' font-weight='700' font-size='22' text-anchor='middle' fill='%23f7f2f3'%3E@%3C/text%3E%3C/svg%3E">
+<style>
+  html, body { margin: 0; height: 100%; background: #0d0a0c; color: #e6e0e1; overflow: hidden; overscroll-behavior: none; }
+  body { font: 16px/1.4 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+  #wrap { position: fixed; inset: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; outline: none; }
+  #type { position: fixed; left: 0; top: 30%; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; font-size: 16px; }
+  #say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #trouble { position: fixed; inset: auto 0 0 0; padding: 12px 16px; background: #4a161b; color: #f7f2f3; }
+  #trouble:empty { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="screen" role="application" aria-label="BloodHack" tabindex="0"></canvas></div>
+<input id="type" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-hidden="true" tabindex="-1">
+<div id="say" aria-live="polite"></div>
+<div id="trouble" role="alert"></div>
+<script id="wasm" type="text/plain">@WASM@</script>
+<script>
+@HOST@
+</script>
+</body>
+</html>

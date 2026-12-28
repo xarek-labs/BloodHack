@@ -1,0 +1,127 @@
+/// The grid of characters and the Blood colors. 2026-12-28; see LICENSE.
+namespace face
+
+/// The dark surfaces and inks of Blood's own interface kit, with its red for everything that
+/// frames, points or warns.
+pub const BASE: u32 = 0x0D0A0C
+pub const RAISED: u32 = 0x171014
+pub const OVERLAY: u32 = 0x1F151A
+pub const SELECTED: u32 = 0x4A161B
+pub const TEXT: u32 = 0xE6E0E1
+pub const QUIET: u32 = 0xA79C9F
+pub const FAINT: u32 = 0x75696D
+pub const RED: u32 = 0xE8605B
+pub const DEEP: u32 = 0x8C2A2C
+pub const LINE: u32 = 0x5A2529
+pub const LINK: u32 = 0x93BAED
+pub const OK: u32 = 0x7CCD8E
+pub const WARN: u32 = 0xE0AE57
+pub const DANGER: u32 = 0xFB9890
+pub const BOLD: u32 = 0x1000000
+pub const UNDER: u32 = 0x2000000
+
+/// The sixteen colors things have in the dungeon.
+pub const HUES: [u32; 16] = [0x6C7C9E, 0xE8605B, 0x63B877, 0xC08B52, 0x6E97E8, 0xC47FD8, 0x5BBFC4, 0xB9B4B6, 0x8A8085, 0xF29A56, 0xA5E070, 0xF3D560, 0x9CC4F7, 0xEBA0F2, 0x93E9EC, 0xF7F2F3]
+
+@derive(Copy)
+pub struct Cell { ch: u32 = 32, fg: u32 = TEXT, bg: u32 = BASE }
+
+/// What happens when part of the screen is clicked.
+@derive(Copy)
+pub enum Act { Nothing, Key(u32), Op(i64), Row(i64), Map, Back }
+@derive(Copy)
+pub struct Hit { x: i64, y: i64, w: i64, h: i64, act: Act }
+
+pub struct Grid { w: i64 = 0, h: i64 = 0, cells: Vec<Cell> = [], hits: Vec<Hit> = [], cx: i64 = - 1, cy: i64 = - 1 }
+
+pub fn Grid.reset(mut g: Grid, w: i64, h: i64) {
+    g.w = w
+    g.h = h
+    g.cells = Vec.filled<Cell>((w * h).to_u64(), Cell {})
+    g.hits = []
+    g.cx = - 1
+    g.cy = - 1
+}
+pub fn Grid.set(mut g: Grid, x: i64, y: i64, ch: u32, fg: u32, bg: u32) { if x >= 0 && y >= 0 && x < g.w && y < g.h { g.cells[(y * g.w + x).to_u64()] = Cell { ch, fg, bg } } }
+pub fn Grid.fill(mut g: Grid, x: i64, y: i64, w: i64, h: i64, bg: u32) { for j in y..y + h { for i in x..x + w { g.set(i, j, 32, TEXT, bg) } } }
+/// Writes text, cut at `lim` columns from `x`, over whatever ground is there when `bg` is 0. Gives
+/// the column after it.
+pub fn Grid.put(mut g: Grid, x: i64, y: i64, s: str, fg: u32, bg: u32, lim: i64) -> i64 {
+    let at = x
+    let end = min(x + lim, g.w)
+    let i: u64 = 0
+    while i < s.len() && at < end {
+        let b = s.byte(i).to_u32()
+        let (c, n) = if b < 0x80 { (b, 1u64) } else if b < 0xE0 && i + 1 < s.len() { ((b & 31) << 6u32 | s.byte(i + 1).to_u32() & 63, 2u64) } else if b < 0xF0 && i + 2 < s.len() { ((b & 15) << 12u32 | (s.byte(i + 1).to_u32() & 63) << 6u32 | s.byte(i + 2).to_u32() & 63, 3u64) } else { (63u32, 4u64) }
+        let ground = if bg != 0 { bg } else if at >= 0 && y >= 0 && y < g.h { g.cells[(y * g.w + at).to_u64()].bg } else { BASE }
+        g.set(at, y, c, fg, ground)
+        at += 1
+        i += n
+    }
+    at
+}
+pub fn Grid.text(mut g: Grid, x: i64, y: i64, s: str, fg: u32) -> i64 { g.put(x, y, s, fg, 0, 9999) }
+pub fn Grid.center(mut g: Grid, x: i64, w: i64, y: i64, s: str, fg: u32) { let n = width(s); let _ = g.put(x + max((w - n) / 2, 0), y, s, fg, 0, w); }
+pub fn Grid.hit(mut g: Grid, x: i64, y: i64, w: i64, h: i64, act: Act) { g.hits.push(Hit { x, y, w, h, act }) }
+/// A frame with a title set into its upper edge.
+pub fn Grid.frame(mut g: Grid, x: i64, y: i64, w: i64, h: i64, title: str, bg: u32) {
+    // Nothing under a panel can be clicked.
+    g.hit(x, y, w, h, .Nothing)
+    g.fill(x, y, w, h, bg)
+    for i in x + 1..x + w - 1 { g.set(i, y, 0x2500, LINE, bg); g.set(i, y + h - 1, 0x2500, LINE, bg) }
+    for j in y + 1..y + h - 1 { g.set(x, j, 0x2502, LINE, bg); g.set(x + w - 1, j, 0x2502, LINE, bg) }
+    g.set(x, y, 0x250C, LINE, bg)
+    g.set(x + w - 1, y, 0x2510, LINE, bg)
+    g.set(x, y + h - 1, 0x2514, LINE, bg)
+    g.set(x + w - 1, y + h - 1, 0x2518, LINE, bg)
+    if title.len() > 0 { let e = g.put(x + 2, y, " $title ", RED | BOLD, bg, w - 8); let _ = e; }
+}
+/// A bar that fills from the left.
+pub fn Grid.bar(mut g: Grid, x: i64, y: i64, w: i64, now: i64, most: i64, color: u32) {
+    let full = if most <= 0 { 0 } else { clamp(now, 0, most) * w * 2 / most }
+    if now > 0 && full == 0 { full = 1 }
+    for i in 0..w { let left = full - i * 2; g.set(x + i, y, 0x2586, if left >= 2 { color } else if left == 1 { mix(color, BASE, 60) } else { mix(color, BASE, 22) }, cell_bg(g, x + i, y)) }
+}
+/// `a` over `b`: `pct` of the first.
+pub fn mix(a: u32, b: u32, pct: u32) -> u32 {
+    let q = 100 - pct
+    let r = ((a >> 16u32 & 255) * pct + (b >> 16u32 & 255) * q) / 100
+    let g = ((a >> 8u32 & 255) * pct + (b >> 8u32 & 255) * q) / 100
+    let l = ((a & 255) * pct + (b & 255) * q) / 100
+    r << 16u32 | g << 8u32 | l
+}
+pub fn min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+pub fn max(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+pub fn clamp(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
+/// Columns a text takes: one for every character.
+pub fn width(s: str) -> i64 { let n: i64 = 0; for i in 0..s.len() { let b = s.byte(i); if b < 0x80 || b >= 0xC0 { n += 1 } }; n }
+/// Breaks text into lines no wider than `w`, keeping the indent of each.
+pub fn wrap(t: str, w0: i64) -> Vec<str> {
+    let r: Vec<str> = []
+    let w = max(w0, 8).to_u64()
+    for l in t.lines() {
+        if l.len() <= w { r.push(l.clone()); continue }
+        let pad: u64 = 0
+        while pad < l.len() && pad < w / 2 && l.byte(pad) == 32 { pad += 1 }
+        let at: u64 = 0
+        let first = true
+        while at < l.len() {
+            let room = if first { w } else { w - pad }
+            let end = at + room
+            if end >= l.len() { end = l.len() } else {
+                let cut = end
+                while cut > at && l.byte(cut) != 32 { cut -= 1 }
+                if cut > at + (if first { pad } else { 0 }) { end = cut } else { while end > at + 1 && l.byte(end) >= 0x80 && l.byte(end) < 0xC0 { end -= 1 } }
+            }
+            let line: str = ""
+            if !first { for _ in 0..pad { line.push(" ") } }
+            let part: view str = l[at..end]
+            line.push(part)
+            r.push(move line)
+            at = end
+            while at < l.len() && l.byte(at) == 32 { at += 1 }
+            first = false
+        }
+    }
+    r
+}

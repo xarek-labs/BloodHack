@@ -1,0 +1,43 @@
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+test "tables line up with NetHack's numbering" {
+    assert nh.mname(k.PM_NEWT) == "newt" && nh.mt(k.PM_NEWT).lvl == 0
+    assert nh.oname(k.LONG_SWORD) == "long sword"
+    assert data.ARTS[k.ART_EXCALIBUR.to_u64()].name == "Excalibur"
+    assert data.MCLASSES[k.S_DRAGON.to_u64()].ch == 68
+    assert data.script("castle").len() > 1000
+}
+
+test "a game survives packing" {
+    let g = Game { moves: 77 }
+    g.u.name = "Bob"
+    g.lvl.tiles = Vec.filled<Tile>(1680, Tile { typ: 3 })
+    g.lvl.objs.push(Obj { id: 9, contents: [Obj { id: 10, name: "inner" }] })
+    g.lvl.mons.push(Mon { id: 4, edog: .Some(Edog { apport: 3 }), inv: [Obj { id: 11 }] })
+    let out: Vec<u8> = []
+    g.pack(mut out.items)
+    let r = bind.reader(out)?
+    let h: Game = bind.Pack.unpack(out, mut r)?
+    assert h.moves == 77 && h.u.name == "Bob" && h.lvl.objs[0].contents[0].name == "inner"
+    assert h.lvl.mons[0].inv[0].id == 11 && h.lvl.tiles.len() == 1680
+}
+
+test "words" {
+    assert plural("loaf of bread") == "loaves of bread"
+    assert plural("potion of healing") == "potions of healing"
+    assert plural("dwarvish iron helm") == "dwarvish iron helms"
+    assert plural("knife") == "knives" && plural("human zombie") == "human zombies" && plural("berry") == "berries"
+    assert an("orange") == "an orange" && an("unicorn horn") == "a unicorn horn"
+    assert cap("newt") == "Newt" && vs("miss") == "misses" && vs("fly") == "flies"
+}
+
+test "dice stay in range" (seed: u64) {
+    let g = Game {}
+    g.seed_rng(seed)
+    for _ in 0..500 {
+        let a = g.d(3, 6)
+        assert a >= 3 && a <= 18
+        assert g.rnl(10) < 10 && g.rnz(100) >= 0
+    }
+}

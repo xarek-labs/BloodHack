@@ -1,0 +1,366 @@
+/// What each list holds and what choosing a line does. 2026-12-28; see LICENSE.
+namespace face
+
+/// The lines of the list on top.
+pub fn App.rows(a: App) -> Vec<Row> { if a.panels.len() == 0 { [] } else { a.rows_at(a.panels.len() - 1) } }
+fn App.rows_at(a: App, at: u64) -> Vec<Row> {
+    let p = a.panels[at].clone_light()
+    match p.kind {
+        P_PALETTE => a.palette_rows(p.filter), P_BAG => a.bag_rows(), P_ITEM => a.item_rows(p.id), P_SQUARE => a.square_rows(p.x, p.y), P_OPTIONS => a.option_rows(),
+        P_ASK => a.ask_rows(p), P_SAVES => a.save_rows(), P_CONFIRM => [Row { id: 1, key: 112, text: "Play on" }, Row { id: 2, key: 99, text: "Save a copy to a file" }, Row { id: 3, key: 100, text: "Delete it for good" }],
+        P_TITLE => a.title_rows(), P_CREATE => a.create_rows(), P_DEAD => dead_rows(), P_SCORES => a.score_rows(), _ => [],
+    }
+}
+/// The parts of a panel a list needs.
+fn Panel.clone_light(p: Panel) -> Panel { Panel { kind: p.kind, sel: p.sel, top: p.top, filter: p.filter.clone(), id: p.id, x: p.x, y: p.y, title: p.title.clone(), text: "", marks: p.marks.clone(), n: p.n, all: p.all } }
+
+fn App.palette_rows(a: App, f: str) -> Vec<Row> {
+    let r: Vec<Row> = []
+    let want: str = ""
+    for i in 0..f.len() { want.push_byte(nh.lower(f.byte(i))) }
+    for g in 1..9i64 {
+        if g == 8 && !a.prefs.opts.wizard { continue }
+        let head = false
+        // Names that start with the words come before those that only mention them.
+        for pass in 0..2i64 { for c in nh.COMMANDS {
+            if c.group != g { continue }
+            let first = c.name.starts_with(want)
+            if want.len() > 0 && !(if pass == 0 { first } else { !first && (nh.has_word(c.name, want) || nh.has_word(c.what, want)) }) || want.len() == 0 && pass == 1 { continue }
+            if !head { head = true; r.push(Row { head: true, text: nh.group_name(g) }) }
+            r.push(Row { id: c.op, text: nh.cap(c.name), note: "${c.what}${if c.key != 0 { "   " } else { "" }}", tint: c.key.to_u32() })
+        } }
+    }
+    r
+}
+fn App.bag_rows(a: App) -> Vec<Row> {
+    let g = a.s.now
+    let r: Vec<Row> = []
+    if g.inv.len() == 0 { return [Row { head: true, text: "You are carrying nothing." }] }
+    for c in [k.COIN_CLASS, k.AMULET_CLASS, k.WEAPON_CLASS, k.ARMOR_CLASS, k.FOOD_CLASS, k.SCROLL_CLASS, k.SPBOOK_CLASS, k.POTION_CLASS, k.RING_CLASS, k.WAND_CLASS, k.TOOL_CLASS, k.GEM_CLASS, k.ROCK_CLASS, k.BALL_CLASS, k.CHAIN_CLASS] {
+        let head = false
+        for o in g.inv { if o.cls == c { if !head { head = true; r.push(Row { head: true, text: nh.cap(data.OCLASSES[c.to_u64()].name) }) }; r.push(a.obj_row(o)) } }
+    }
+    r
+}
+fn App.obj_row(a: App, o: nh.Obj) -> Row { let (ch, tint) = look_of(a.s.now, nh.obj_glyph(o)); Row { id: o.let_.to_i64(), key: o.let_.to_u32(), text: a.s.now.doname(o), icon: ch, tint, on: o.worn != 0 } }
+fn act_row(id: i64, key: u32, text: str) -> Row { Row { id, key, text: text.clone() } }
+/// What can be done with something carried.
+fn App.item_rows(a: App, c: i64) -> Vec<Row> {
+    let r: Vec<Row> = []
+    let Some(i) = a.s.now.inv_let(c.to_u8()) else { return r }
+    let o = a.s.now.inv[i]
+    let worn = o.worn & ~(k.W_WEP | k.W_SWAPWEP | k.W_QUIVER) != 0
+    let cl = o.cls
+    if cl == k.FOOD_CLASS || a.s.now.poly() && cl != k.COIN_CLASS { r.push(act_row(nh.OP_EAT, 101, "Eat")) }
+    if cl == k.POTION_CLASS { r.push(act_row(nh.OP_QUAFF, 113, "Drink")) }
+    if cl == k.SCROLL_CLASS || cl == k.SPBOOK_CLASS { r.push(act_row(nh.OP_READ, 114, "Read")) }
+    if cl == k.WAND_CLASS { r.push(act_row(nh.OP_ZAP, 122, "Zap")) }
+    if cl == k.ARMOR_CLASS { r.push(if worn { act_row(nh.OP_TAKEOFF, 84, "Take off") } else { act_row(nh.OP_WEAR, 87, "Wear") }) }
+    if cl == k.RING_CLASS || cl == k.AMULET_CLASS || o.otyp == k.BLINDFOLD || o.otyp == k.TOWEL || o.otyp == k.LENSES { r.push(if worn { act_row(nh.OP_REMOVE, 82, "Remove") } else { act_row(nh.OP_PUTON, 80, "Put on") }) }
+    if cl == k.TOOL_CLASS || cl == k.WAND_CLASS || o.is_pole() || o.otyp == k.BULLWHIP || o.is_axe() || o.is_pick() || cl == k.SPBOOK_CLASS || o.otyp == k.CREAM_PIE || o.otyp == k.EUCALYPTUS_LEAF || o.otyp == k.LUMP_OF_ROYAL_JELLY || o.otyp == k.POT_OIL || cl == k.GEM_CLASS && (o.otyp == k.LUCKSTONE || o.otyp == k.TOUCHSTONE || o.otyp == k.FLINT || o.otyp == k.LOADSTONE) { r.push(act_row(nh.OP_APPLY, 97, if o.is_container() { "Open" } else if cl == k.WAND_CLASS { "Break" } else { "Apply" })) }
+    if o.is_container() { r.push(act_row(nh.OP_TIP, 0, "Empty out")) }
+    if !has(o.worn, k.W_WEP) && !worn && cl != k.COIN_CLASS { r.push(act_row(nh.OP_WIELD, 119, "Wield")) }
+    if !worn && !has(o.worn, k.W_WEP) && cl != k.COIN_CLASS && (cl == k.WEAPON_CLASS || cl == k.GEM_CLASS) { r.push(act_row(nh.OP_READY, 81, "Ready to fire")) }
+    if !worn { r.push(act_row(nh.OP_THROW, 116, if cl == k.COIN_CLASS { "Throw some" } else { "Throw" })) }
+    if !worn { r.push(act_row(nh.OP_DROP, 100, "Drop")) }
+    if cl != k.COIN_CLASS { r.push(act_row(nh.OP_DIP, 0, "Dip into something")) }
+    if cl == k.TOOL_CLASS && (o.otyp == k.OIL_LAMP || o.otyp == k.MAGIC_LAMP) || o.otyp == k.BRASS_LANTERN { r.push(act_row(nh.OP_RUB, 0, "Rub")) }
+    if cl == k.WAND_CLASS || cl == k.WEAPON_CLASS || cl == k.GEM_CLASS || o.otyp == k.MAGIC_MARKER { r.push(act_row(nh.OP_ENGRAVE, 69, "Engrave with it")) }
+    if o.art > 0 || o.otyp == k.CRYSTAL_BALL { r.push(act_row(nh.OP_INVOKE, 0, "Invoke its power")) }
+    if cl != k.COIN_CLASS { r.push(act_row(nh.OP_ADJUST, 0, "Change its letter")); r.push(act_row(nh.OP_NAME, 67, "Call this kind of thing something")) }
+    r.push(act_row(- 1, 47, "Read about it"))
+    r
+}
+fn has(a: i64, b: i64) -> bool { a & b != 0 }
+fn way(dx: i64, dy: i64) -> i64 { if dx != 0 && dy != 0 && dx.abs() != dy.abs() || dx == 0 && dy == 0 { return - 1 }; for d in 0..8i64 { if nh.dx(d) == nh.sgn(dx) && nh.dy(d) == nh.sgn(dy) { return d } }; - 1 }
+/// What can be done about a square: the row's id is the command, with the direction in the
+/// hundreds; -1 looks it up and -2 walks there.
+fn App.square_rows(a: App, x: i64, y: i64) -> Vec<Row> {
+    let g = a.s.now
+    let r: Vec<Row> = []
+    let (ux, uy) = (g.u.x, g.u.y)
+    if x == ux && y == uy {
+        let t = g.typ(x, y)
+        let here = g.objs_at(x, y)
+        if here.len() > 0 { r.push(act_row(nh.OP_PICKUP, 44, if here.len() == 1 { "Pick up ${g.doname(g.lvl.objs[here[0]])}" } else { "Pick up things (${here.len()} here)" })) }
+        for j in here { if g.lvl.objs[j].is_container() { r.push(act_row(nh.OP_LOOT, 108, "Open the ${g.xname(g.lvl.objs[j])}")); break } }
+        for j in here { if g.lvl.objs[j].cls == k.FOOD_CLASS { r.push(act_row(nh.OP_EAT, 101, "Eat something here")); break } }
+        if g.stair_at(x, y) is .Some(s) { r.push(if s.up { act_row(nh.OP_UP, 60, "Go up the ${if s.ladder { "ladder" } else { "stairs" }}") } else { act_row(nh.OP_DOWN, 62, "Go down the ${if s.ladder { "ladder" } else { "stairs" }}") }) }
+        if t == k.FOUNTAIN || t == k.SINK { r.push(act_row(nh.OP_QUAFF, 113, "Drink")); r.push(act_row(nh.OP_DIP, 0, "Dip something")) }
+        if t == k.ALTAR { r.push(act_row(nh.OP_OFFER, 0, "Offer a sacrifice")); r.push(act_row(nh.OP_DROPMANY, 68, "Drop things on the altar")) }
+        if t == k.THRONE { r.push(act_row(nh.OP_SIT, 0, "Sit on the throne")) }
+        if g.costly(x, y) { r.push(act_row(nh.OP_PAY, 112, "Pay your bill")) }
+        r.push(act_row(nh.OP_EXPLORE, 9, "Explore"))
+        r.push(act_row(nh.OP_SEARCH, 115, "Search"))
+        r.push(act_row(nh.OP_REST, 90, "Rest"))
+        r.push(act_row(nh.OP_ENGRAVE, 69, "Engrave"))
+        r.push(act_row(nh.OP_PRAY, 0, "Pray"))
+        r.push(act_row(nh.OP_LOOK, 58, "Look at the floor"))
+        r.push(act_row(nh.OP_BAG, 105, "Inventory"))
+        r.push(act_row(nh.OP_PALETTE, 35, "All commands"))
+        return r
+    }
+    let near = nh.next2(x, y, ux, uy)
+    let d = way(x - ux, y - uy)
+    let q = d * 100
+    if g.mon_at(x, y) is .Some(i) { if g.sees_mon(i) || g.senses_mon(i) {
+        let calm = g.lvl.mons[i].peaceful || g.lvl.mons[i].tame > 0
+        if near && !calm { r.push(act_row(nh.OP_FIGHT + q, 70, "Attack")) }
+        if near && calm { r.push(act_row(nh.OP_CHAT + q, 99, "Talk")) }
+        if d >= 0 { r.push(act_row(nh.OP_FIRE + q, 102, "Fire at it")); r.push(act_row(nh.OP_THROW + q, 116, "Throw something at it")); r.push(act_row(nh.OP_ZAP + q, 122, "Zap a wand at it")); if g.u.spells.len() > 0 { r.push(act_row(nh.OP_CAST + q, 43, "Cast a spell at it")) } }
+        if near && calm { r.push(act_row(nh.OP_APPLY + q, 97, "Use a tool on it")); r.push(act_row(nh.OP_FIGHT + q, 70, "Attack")) }
+    } }
+    if near && g.typ(x, y) == k.DOOR { let f = g.flags(x, y); if has(f, k.D_ISOPEN) { r.push(act_row(nh.OP_CLOSE + q, 99, "Close the door")) } else if g.door_shut(x, y) { r.push(act_row(nh.OP_OPEN + q, 111, "Open the door")); r.push(act_row(nh.OP_KICK + q, 107, "Kick the door")); r.push(act_row(nh.OP_APPLY + q, 97, "Use a tool on it")); r.push(act_row(nh.OP_UNTRAP + q, 117, "Check it for traps")) } }
+    if near && g.trap_at(x, y) is .Some(t) { if g.lvl.traps[t].seen { r.push(act_row(nh.OP_UNTRAP + q, 117, "Disarm the trap")) } }
+    r.push(act_row(- 2, 95, if near { "Step there" } else { "Walk there" }))
+    if near { r.push(act_row(nh.OP_KICK + q, 107, "Kick")) }
+    r.push(act_row(- 1, 47, "Read about it"))
+    r
+}
+
+// ---- options ----------------------------------------------------------------------------
+
+fn on_off(b: bool) -> str { if b { "on" } else { "off" } }
+fn App.option_rows(a: App) -> Vec<Row> {
+    let o = a.prefs.opts
+    let r: Vec<Row> = [
+        Row { head: true, text: "Looks" },
+        Row { id: 1, text: "Draw walls with lines", note: on_off(o.unicode) },
+        Row { id: 2, text: "Text size", note: "use left and right" },
+        Row { head: true, text: "Playing" },
+        Row { id: 3, text: "Pick things up by walking over them", note: on_off(o.autopickup) },
+        Row { id: 4, text: "Kinds to pick up", note: if o.pickup_types.len() > 0 { o.pickup_types.clone() } else { "none" } },
+        Row { id: 5, text: "Ask before attacking peaceful creatures", note: on_off(o.confirm) },
+        Row { id: 6, text: "Open doors by walking into them", note: on_off(o.autoopen) },
+        Row { id: 7, text: "Dig by walking with a digging tool in hand", note: on_off(o.autodig) },
+        Row { id: 8, text: "Ready something to fire by yourself", note: on_off(o.autoquiver) },
+        Row { id: 9, text: "Favorite fruit", note: o.fruit.clone() },
+        Row { head: true, text: "Testing" },
+        Row { id: 10, text: "Wizard mode: death is optional, and there are extra commands", note: on_off(o.wizard) },
+    ]
+    if a.native { r[2].note = "set in your terminal" }
+    r
+}
+fn App.choose_option(mut a: App, id: i64, c: u32) {
+    match id {
+        1 => a.prefs.opts.unicode = !a.prefs.opts.unicode,
+        2 => a.effects.push(.Zoom { step: if c == K_LEFT { - 1 } else { 1 } }),
+        3 => a.prefs.opts.autopickup = !a.prefs.opts.autopickup,
+        4 => { let t = a.prefs.opts.pickup_types.clone(); a.edit(4, "Kinds to pick up, as symbols: $ ? ! / = \" + ( [ ) % *", t) }
+        5 => a.prefs.opts.confirm = !a.prefs.opts.confirm,
+        6 => a.prefs.opts.autoopen = !a.prefs.opts.autoopen,
+        7 => a.prefs.opts.autodig = !a.prefs.opts.autodig,
+        8 => a.prefs.opts.autoquiver = !a.prefs.opts.autoquiver,
+        9 => { let t = a.prefs.opts.fruit.clone(); a.edit(9, "Your favorite fruit", t) }
+        10 => a.prefs.opts.wizard = !a.prefs.opts.wizard,
+        _ => (),
+    }
+    if a.page == .Play { a.s.base.opts = a.prefs.opts.clone(); a.s.now.opts = a.prefs.opts.clone() }
+}
+fn App.edit(mut a: App, id: i64, title: str, text: str) { a.open(Panel { kind: P_EDIT, id, title: title.clone(), text: text.clone() }) }
+fn App.edited(mut a: App) {
+    let p = a.panels.pop() ?? Panel {}
+    let t: str = p.text.trim().clone()
+    match p.id {
+        4 => a.prefs.opts.pickup_types = move t,
+        9 => if t.len() > 0 { a.prefs.opts.fruit = move t },
+        20 => a.prefs.setup.name = move t,
+        21 => a.prefs.setup.petname = move t,
+        _ => (),
+    }
+    a.keep_prefs()
+}
+
+// ---- questions --------------------------------------------------------------------------
+
+fn App.ask_rows(a: App, p: Panel) -> Vec<Row> {
+    let Some(q) = a.s.ask else { return [] }
+    let r: Vec<Row> = []
+    match q {
+        .Item { lets, hands, .. } => {
+            if hands { r.push(Row { id: 45, key: 45, text: "your bare hands", icon: 45, tint: QUIET }) }
+            let other = 0i64
+            for o in a.s.now.inv { let fit = false; for c in lets { if c == o.let_ { fit = true } }; if fit { r.push(a.obj_row(o)) } else { other += 1 } }
+            if p.all && other > 0 { r.push(Row { head: true, text: "Everything else" }); for o in a.s.now.inv { let fit = false; for c in lets { if c == o.let_ { fit = true } }; if !fit { let w = a.obj_row(o); w.dim = true; r.push(move w) } } }
+            if r.len() == 0 { r.push(Row { head: true, text: "Nothing you carry seems right. Press * to see everything." }) }
+        }
+        .Menu { items, multi, .. } => {
+            let next = 0u32
+            for c in items {
+                let key = c.key.to_u32()
+                if key == 0 && !c.header && next < 52 { key = if next < 26 { 97 + next } else { 39 + next }; next += 1 }
+                let w = Row { id: c.id, key: if c.header { 0 } else { key }, text: c.text.clone(), head: c.header }
+                if c.glyph != 0 { let (ch, tint) = look_of(a.s.now, c.glyph); w.icon = ch; w.tint = tint }
+                if multi { for (id, n) in p.marks { if id == c.id && !c.header { w.on = true; if n > 0 { w.note = "$n" } } } }
+                r.push(move w)
+            }
+        }
+        _ => (),
+    }
+    r
+}
+
+// ---- the title --------------------------------------------------------------------------
+
+fn before_comma(s: str) -> str { let r: str = ""; for i in 0..s.len() { if s.byte(i) == 44 { break }; r.push_byte(s.byte(i)) }; r }
+fn App.title_rows(a: App) -> Vec<Row> {
+    let r: Vec<Row> = []
+    for i in 0..a.saves.len() { if i < 3 { r.push(Row { id: 100 + i.to_i64(), text: "Continue ${a.saves[i].name}", note: "${a.saves[i].what}, ${before_comma(a.saves[i].place)}, turn ${a.saves[i].turn}" }) } }
+    r.push(Row { id: 1, key: 110, text: "New game" })
+    if a.saves.len() > 0 { r.push(Row { id: 2, key: 103, text: "Saved games", note: "copy or delete" }) }
+    if !a.native { r.push(Row { id: 3, key: 108, text: "Load a game from a file" }) }
+    r.push(Row { id: 4, key: 115, text: "High scores" })
+    r.push(Row { id: 5, key: 111, text: "Options" })
+    r.push(Row { id: 6, key: 104, text: "How to play" })
+    r.push(Row { id: 7, key: 97, text: "About BloodHack" })
+    if a.native { r.push(Row { id: 8, key: 113, text: "Quit" }) }
+    r
+}
+fn App.save_rows(a: App) -> Vec<Row> { let r: Vec<Row> = []; for i in 0..a.saves.len() { r.push(Row { id: i.to_i64(), key: if i < 26 { 97 + i.to_u32() } else { 0 }, text: "${a.saves[i].name}, ${a.saves[i].what}", note: "${a.saves[i].place}, turn ${a.saves[i].turn}${if a.saves[i].when.len() > 0 { ", ${a.saves[i].when}" } else { "" }}" }) }; if r.len() == 0 { r.push(Row { head: true, text: "No saved games." }) }; r }
+fn App.score_rows(a: App) -> Vec<Row> {
+    let r: Vec<Row> = []
+    for i in 0..a.scores.len() { let s = a.scores[i]; r.push(Row { id: i.to_i64(), text: "${nh.pad("${s.score}", 9)} ${s.name}, ${s.what}, level ${s.level}", note: "${s.death}, ${nh.depth_word(s.depth)}, turn ${s.turn}${if s.when.len() > 0 { ", ${s.when}" } else { "" }}", on: s.won }) }
+    if r.len() == 0 { r.push(Row { head: true, text: "Nobody has died here yet." }) }
+    r
+}
+fn dead_rows() -> Vec<Row> { [act_row(1, 105, "What you carried"), act_row(2, 97, "About you"), act_row(3, 118, "Vanquished"), act_row(4, 99, "Conduct and achievements"), act_row(5, 111, "Dungeon overview"), act_row(6, 112, "Last messages"), act_row(7, 115, "High scores"), act_row(8, 110, "New game"), act_row(9, 116, "Title screen")] }
+
+fn sex_word(s: i64) -> str { if s < 0 { "random" } else if s == 1 { "female" } else { "male" } }
+fn align_name(x: i64) -> str { if x < - 1 { "random" } else if x == 1 { "lawful" } else if x == 0 { "neutral" } else { "chaotic" } }
+fn App.create_rows(a: App) -> Vec<Row> {
+    let s = a.prefs.setup
+    [
+        Row { id: 1, text: "Name", note: if s.name.len() > 0 { s.name.clone() } else { "press Enter to type one" } },
+        Row { id: 2, text: "Role", note: if s.role < 0 { "random" } else if s.sex == 1 && data.ROLES[s.role.to_u64()].name_f.len() > 0 { data.ROLES[s.role.to_u64()].name_f.clone() } else { data.ROLES[s.role.to_u64()].name.clone() } },
+        Row { id: 3, text: "Race", note: if s.race < 0 { "random" } else { data.RACES[s.race.to_u64()].name.clone() } },
+        Row { id: 4, text: "Sex", note: sex_word(s.sex) },
+        Row { id: 5, text: "Alignment", note: align_name(s.align) },
+        Row { id: 6, text: "Pet", note: if s.role >= 0 && data.ROLES[s.role.to_u64()].pet >= 0 { nh.mname(data.ROLES[s.role.to_u64()].pet) } else if s.pet.len() == 0 { "random" } else { s.pet.clone() } },
+        Row { id: 7, text: "Pet's name", note: if s.petname.len() > 0 { s.petname.clone() } else { "none" } },
+        Row { id: 8, key: 114, text: "Choose everything at random" },
+        Row { id: 9, key: 98, text: "Begin the descent" },
+    ]
+}
+/// Steps one part of the hero to the next choice that goes with the rest.
+fn App.turn_choice(mut a: App, id: i64, back: bool) {
+    let s = a.prefs.setup.clone()
+    let by: i64 = if back { - 1 } else { 1 }
+    for _ in 0..20 {
+        match id {
+            2 => { s.role += by; let n = data.ROLES.len().to_i64(); if s.role >= n { s.role = - 1 } else if s.role < - 1 { s.role = n - 1 } }
+            3 => { s.race += by; let n = data.RACES.len().to_i64(); if s.race >= n { s.race = - 1 } else if s.race < - 1 { s.race = n - 1 } }
+            4 => { s.sex += by; if s.sex > 1 { s.sex = - 1 } else if s.sex < - 1 { s.sex = 1 } }
+            5 => { s.align = if s.align < - 1 { if back { - 1 } else { 1 } } else if back { if s.align == 1 { - 9 } else { s.align + 1 } } else if s.align == - 1 { - 9 } else { s.align - 1 } }
+            6 => { let v: Vec<str> = ["", "cat", "dog", "none"]; let at: i64 = 0; for i in 0..v.len() { if v[i] == s.pet { at = i.to_i64() } }; s.pet = v[((at + by + 4) % 4).to_u64()].clone(); break }
+            _ => return,
+        }
+        if nh.fits(s.role, s.race, s.align, s.sex) { break }
+        // A new role matters more than the old race and alignment.
+        if id == 2 { s.race = - 1; s.align = - 9; if !nh.fits(s.role, - 1, - 9, s.sex) { s.sex = - 1 }; break }
+        if id == 3 && nh.fits(s.role, s.race, - 9, s.sex) { s.align = - 9; break }
+    }
+    a.prefs.setup = move s
+}
+
+// ---- choosing ---------------------------------------------------------------------------
+
+fn App.choose(mut a: App, id: i64, c: u32) {
+    let n = a.panels.len() - 1
+    let kd = a.panels[n].kind
+    match kd {
+        P_PALETTE => { a.back(); a.run_op(id) }
+        P_BAG => { a.open(Panel { kind: P_ITEM, id }); a.first_row() }
+        P_ITEM => {
+            let let_ = a.panels[n].id
+            if id == - 1 { if a.s.now.inv_let(let_.to_u8()) is .Some(i) { let o = a.s.now.inv[i].clone(); a.article(a.s.now.known_word(o)) }; return }
+            a.panels = []
+            a.order(nh.Order { op: id, item: let_.to_u8() })
+        }
+        P_SQUARE => {
+            let (x, y) = (a.panels[n].x, a.panels[n].y)
+            if id == - 1 { let w = a.s.now.subject(x, y); a.article(w); return }
+            a.panels = []
+            if id == - 2 { a.order(if nh.next2(x, y, a.s.now.u.x, a.s.now.u.y) { nh.Order { op: nh.OP_STEP, dx: x - a.s.now.u.x, dy: y - a.s.now.u.y } } else { nh.Order { op: nh.OP_TRAVEL, at: nh.Pos { x, y } } }); return }
+            if id >= 0 && id < 100 { a.run_op(id); return }
+            let (op, d) = (id % 100, id / 100)
+            a.order(nh.Order { op, dir: d, dx: if op == nh.OP_FIGHT || op == nh.OP_OPEN || op == nh.OP_CLOSE { nh.dx(d) } else { 0 }, dy: if op == nh.OP_FIGHT || op == nh.OP_OPEN || op == nh.OP_CLOSE { nh.dy(d) } else { 0 } })
+        }
+        P_OPTIONS => a.choose_option(id, c),
+        P_TITLE => {
+            if id >= 100 { let k1 = a.saves[(id - 100).to_u64()].key.clone(); a.load(k1); return }
+            match id {
+                1 => { a.page = .Create; a.panels = [Panel { kind: P_CREATE, sel: if a.prefs.setup.name.len() == 0 { 0 } else { 8 } }] }
+                2 => a.open(Panel { kind: P_SAVES }), 3 => a.effects.push(.Import), 4 => a.open(Panel { kind: P_SCORES }), 5 => { a.open(Panel { kind: P_OPTIONS }); a.first_row() }
+                6 => a.read("How to play", help_text()), 7 => a.read("About BloodHack", ABOUT), 8 => a.effects.push(.Quit), _ => (),
+            }
+        }
+        P_SAVES => if a.saves.len() > 0 { let i = id.to_u64(); a.open(Panel { kind: P_CONFIRM, title: a.saves[i].key.clone(), text: "${a.saves[i].name}, ${a.saves[i].what}" }) },
+        P_CONFIRM => {
+            let key = a.panels[n].title.clone()
+            if id == 1 { a.load(key) }
+            else if id == 2 { for f in a.files { if f.key == key { a.effects.push(.Export { name: "bloodhack-$key.sav", bytes: f.bytes.clone() }) } }; a.back() }
+            else { a.forget(key); a.back(); if a.saves.len() == 0 { a.back() } }
+        }
+        P_CREATE => match id {
+            1 => { let t = a.prefs.setup.name.clone(); a.edit(20, "What is your name?", t) }
+            7 => { let t = a.prefs.setup.petname.clone(); a.edit(21, "What is your pet's name?", t) }
+            8 => { let nm = a.prefs.setup.name.clone(); a.prefs.setup = nh.Setup { name: nm }; a.begin() }
+            9 => a.begin(),
+            _ => a.turn_choice(id, c == K_LEFT),
+        },
+        P_DEAD => {
+            let g = a.s.now.clone()
+            match id {
+                1 => { let t: str = ""; for o in g.inv { let q: str = ""; q.push_byte(o.let_); t.push("$q - ${g.doname(o)}\n") }; a.read("What you carried", if t.len() > 0 { t } else { "Nothing at all." }) }
+                2 => a.read("About you", g.about_me(true)), 3 => a.read("Vanquished", g.vanquished()), 4 => a.read("Conduct and achievements", g.conducts()), 5 => a.read("Dungeon overview", g.overview()),
+                6 => { let t: str = ""; let m = g.msgs.len(); for i in (if m > 40 { m - 40 } else { 0 })..m { t.push("${g.msgs[i].text}\n") }; a.read("Last messages", t); let z = a.panels.len() - 1; a.panels[z].top = 9999 }
+                7 => a.open(Panel { kind: P_SCORES }), 8 => { a.page = .Create; a.panels = [Panel { kind: P_CREATE, sel: 8 }] }, 9 => a.start(), _ => (),
+            }
+        }
+        _ => (),
+    }
+}
+fn App.article(mut a: App, w: str) {
+    let t = nh.lookup(w)
+    if t.len() > 0 { a.read(nh.cap(w), t) } else { a.read(nh.cap(w), "The encyclopedia has nothing to say about that.") }
+}
+
+/// Short words about each role, in the order of the tables.
+pub fn role_blurb(i: i64) -> str {
+    let t: Vec<str> = [
+        "Fast and well read, with a pick-axe to dig their own way. Weak in a fight, and frowned on for breaking statues and graves.",
+        "A two-handed sword, poison resistance and few worries. One of the easiest ways to start.",
+        "Tough and simple, with a club, a sling and stones to throw.",
+        "Frail, but can heal, sees how others are faring, and starts rich.",
+        "A lance, a long sword and a pony to ride. Must fight fair: no striking the fleeing or the helpless.",
+        "Fights with bare hands and feet, fast and deadly, as long as no armor or weapon gets in the way.",
+        "Sees at once what is blessed or cursed, and can turn the undead.",
+        "A master of bow and arrow, quick to shoot several at once.",
+        "Throws a handful of daggers at a time and strikes fleeing foes from behind.",
+        "A fine katana, a bow and strong armor. A good first choice.",
+        "Bright shirt, camera, credit and scrolls, and nearly no idea how to fight. For the brave.",
+        "Resists cold, moves without a sound and hits hard. The best first choice.",
+        "Force bolt, a random wand, rings and books. Weak at first, unstoppable later.",
+    ]
+    if i < 0 || i >= t.len().to_i64() { "Leave it to fate." } else { t[i.to_u64()].clone() }
+}
+const ABOUT: str = r#"BloodHack is NetHack, rewritten in the Blood programming language.
+
+NetHack is copyright 1985-2026 by Stichting Mathematisch Centrum, M. Stephenson and the many members of the NetHack DevTeam. BloodHack is a modified version made in December 2026 and is not the DevTeam's work; please don't send them its bugs. It is distributed under the NetHack General Public License, which comes with it in the file LICENSE. There is no warranty.
+
+Your games, scores and options are kept only on this device. Nothing is sent anywhere.
+
+What differs from NetHack 5.0:
+  There are no bones levels from earlier games, no tutorial and no explore mode.
+  The ball and chain of a punished hero is carried, not dragged.
+  Commands never wait for a --More--; every message is kept and can be read again with Ctrl-P.
+  Tab explores, Z rests, < and > walk to known stairs, and a click travels, attacks or opens."#
+pub fn help_text() -> str {
+    let s: str = "# The idea\nGo down, find the Amulet of Yendor, bring it back up and offer it to your god. You have one life. Most games end early, and that is part of the fun.\n\n# Moving\n  y k u     7 8 9     Arrow keys, letters or the keypad\n   \\|/       \\|/      Shift: run that way\n  h-.-l     4-5-6     Click or tap: walk there, attack,\n   /|\\       /|\\      or open the door next to you\n  b j n     1 2 3     Right click or hold: what can be done\n\n# Staying alive\n  Walk into monsters to attack them.\n  Pray (Alt-p) when you are nearly dead or starving, but not twice in a thousand turns.\n  Do not eat what has lain dead for long, or what turns things to stone.\n  Write Elbereth in the dust (E, then -) to frighten most monsters.\n  Look at things you don't know with ; before you touch them.\n\n# What the letters mean\n  @ people and you    a-z A-Z creatures    < > stairs\n  + | doors, books    # corridors, trees   _ altars\n  ) weapons   [ armor   % food   ? scrolls   ! potions\n  / wands   = rings   \" amulets   ( tools   $ gold   * gems\n  ^ traps   { fountains   } water or lava\n  A green ground marks your pets, a gold one those at peace.\n"
+    for g in 1..8i64 {
+        s.push("\n# ${nh.group_name(g)}\n")
+        for c in nh.COMMANDS { if c.group == g { s.push("  ${nh.pad(nh.key_word(c.key), 8)} ${nh.pad(c.name, 24)} ${c.what}\n") } }
+    }
+    s.push("\nPut a number first to repeat: 20s searches twenty times.\n")
+    s
+}

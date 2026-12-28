@@ -1,0 +1,613 @@
+/// Making and naming monsters, and what kinds of monsters can do.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+// ---- kinds ------------------------------------------------------------------------------
+
+pub fn f1(m: i64, b: i64) -> bool { mt(m).f1 & b != 0 }
+pub fn f2(m: i64, b: i64) -> bool { mt(m).f2 & b != 0 }
+pub fn f3(m: i64, b: i64) -> bool { mt(m).f3 & b != 0 }
+pub fn flyer(m: i64) -> bool { f1(m, k.M1_FLY) }
+pub fn floater(m: i64) -> bool { mt(m).sym == k.S_EYE || mt(m).sym == k.S_LIGHT }
+pub fn clinger(m: i64) -> bool { f1(m, k.M1_CLING) }
+pub fn swimmer(m: i64) -> bool { f1(m, k.M1_SWIM) }
+pub fn phaser(m: i64) -> bool { f1(m, k.M1_WALLWALK) }
+pub fn mindless(m: i64) -> bool { f1(m, k.M1_MINDLESS) }
+pub fn undead(m: i64) -> bool { f2(m, k.M2_UNDEAD) }
+pub fn demon(m: i64) -> bool { f2(m, k.M2_DEMON) }
+pub fn humanoid(m: i64) -> bool { f1(m, k.M1_HUMANOID) }
+pub fn nohands(m: i64) -> bool { f1(m, k.M1_NOHANDS) }
+pub fn big(m: i64) -> bool { mt(m).siz >= k.MZ_LARGE }
+pub fn strong(m: i64) -> bool { f2(m, k.M2_STRONG) }
+pub fn unique(m: i64) -> bool { has(mt(m).geno, k.G_UNIQ) }
+pub fn tiny(m: i64) -> bool { mt(m).siz < k.MZ_SMALL }
+pub fn is_rider(m: i64) -> bool { m == k.PM_DEATH || m == k.PM_FAMINE || m == k.PM_PESTILENCE }
+pub fn is_golem(m: i64) -> bool { mt(m).sym == k.S_GOLEM }
+pub fn nonliving(m: i64) -> bool { undead(m) || m == k.PM_MANES || is_golem(m) || mt(m).sym == k.S_VORTEX }
+pub fn is_dwarf(m: i64) -> bool { f2(m, k.M2_DWARF) }
+pub fn is_elf(m: i64) -> bool { f2(m, k.M2_ELF) }
+pub fn is_were(m: i64) -> bool { f2(m, k.M2_WERE) }
+pub fn is_domestic(m: i64) -> bool { f2(m, k.M2_DOMESTIC) }
+pub fn is_soldier(m: i64) -> bool { f2(m, k.M2_MERC) && m >= k.PM_SOLDIER && m <= k.PM_CAPTAIN }
+pub fn is_vampire(m: i64) -> bool { m >= 0 && mt(m).sym == k.S_VAMPIRE }
+pub fn is_whirly(m: i64) -> bool { mt(m).sym == k.S_VORTEX || m == k.PM_AIR_ELEMENTAL }
+pub fn attack_of(m: i64, at_: i64, ad: i64) -> Option<data.Attack> { for a in mt(m).atk { if (at_ == k.AT_ANY || a.at == at_) && (ad == k.AD_ANY || a.ad == ad) && (a.at != 0 || a.ad != 0 || a.n != 0) { return .Some(a) } }; .None }
+pub fn has_attack(m: i64, at_: i64) -> bool { attack_of(m, at_, k.AD_ANY) is .Some(_) }
+pub fn armed(m: i64) -> bool { has_attack(m, k.AT_WEAP) }
+pub fn touch_petrifies(m: i64) -> bool { m == k.PM_COCKATRICE || m == k.PM_CHICKATRICE }
+pub fn hates_silver(m: i64) -> bool { f2(m, k.M2_WERE) || is_vampire(m) || demon(m) || m == k.PM_SHADE || (mt(m).sym == k.S_IMP && m != k.PM_TENGU) }
+pub fn emits_light(m: i64) -> i64 { if mt(m).sym == k.S_LIGHT || m == k.PM_FLAMING_SPHERE || m == k.PM_SHOCKING_SPHERE || m == k.PM_BABY_GOLD_DRAGON || m == k.PM_FIRE_VORTEX || m == k.PM_GOLD_DRAGON || m == k.PM_FIRE_ELEMENTAL || m == k.PM_YELLOW_LIGHT { 1 } else { 0 } }
+/// Whether a monster ever puts armor on. Mummies and skeletons only come dressed.
+pub fn can_wear(m: i64) -> bool { !(f1(m, k.M1_ANIMAL) || f1(m, k.M1_MINDLESS) && mt(m).sym != k.S_MUMMY && m != k.PM_SKELETON || tiny(m) || nohands(m)) }
+pub fn Mon.resist_type(m: Mon, r: i64) -> bool { has(mt(m.num).res | m.resists, 1 << (r - 1)) }
+pub fn Mon.can_move(m: Mon) -> bool { !m.sleeping && m.frozen == 0 }
+pub fn Mon.blind(m: Mon) -> bool { m.nosee || m.blinded > 0 || f1(m.num, k.M1_NOEYES) }
+pub fn Mon.flies(m: Mon) -> bool { flyer(m.num) || floater(m.num) }
+
+// ---- finding ----------------------------------------------------------------------------
+
+pub fn Game.mon_at(g: Game, x: i64, y: i64) -> Option<u64> {
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp > 0 {
+            if g.lvl.mons[i].x == x && g.lvl.mons[i].y == y { return .Some(i) }
+            for t in g.lvl.mons[i].tail { if t.x == x && t.y == y { return .Some(i) } }
+        }
+    }
+    .None
+}
+pub fn Game.mon_i(g: Game, id: i64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].id == id && g.lvl.mons[i].hp > 0 { return .Some(i) } }
+    .None
+}
+pub fn Game.count_mon(g: Game, m: i64) -> i64 { let n: i64 = 0; for x in g.lvl.mons { if x.num == m && x.hp > 0 { n += 1 } }; n }
+
+// ---- names ------------------------------------------------------------------------------
+
+/// The hero can see this monster now.
+pub fn Game.sees_mon(g: Game, i: u64) -> bool {
+    if g.u.swallowed && g.u.stuck == g.lvl.mons[i].id { return true }
+    if g.lvl.mons[i].hidden && !g.senses_mon(i) { return false }
+    g.sees_mon_plain(i) || g.senses_mon(i)
+}
+pub fn Game.sees_mon_plain(g: Game, i: u64) -> bool {
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    if g.lvl.mons[i].invis && !g.sees_invis() || g.lvl.mons[i].hidden { return false }
+    if g.blind() { return false }
+    if g.cansee(x, y) { return true }
+    g.couldsee(x, y) && g.prop(k.INFRAVISION) && f3(g.lvl.mons[i].num, k.M3_INFRAVISIBLE)
+}
+/// By telepathy or detection.
+pub fn Game.senses_mon(g: Game, i: u64) -> bool {
+    if g.prop(k.DETECT_MONSTERS) { return true }
+    if g.telepathic() && !mindless(g.lvl.mons[i].num) && (g.blind() || g.u.extr[k.TELEPAT.to_u64()] != 0 && g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) <= 64) { return true }
+    let t = g.u.intr[k.WARN_OF_MON.to_u64()] | g.u.extr[k.WARN_OF_MON.to_u64()]
+    t != 0 && g.warns_of(g.lvl.mons[i].num) && g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) <= 100
+}
+/// Sting, Orcrist and Grimtooth know their foes.
+pub fn Game.warns_of(g: Game, m: i64) -> bool {
+    let Some(i) = g.worn_i(k.W_WEP) else { return false }
+    match g.inv[i].art { k.ART_STING | k.ART_ORCRIST => f2(m, k.M2_ORC), k.ART_GRIMTOOTH => f2(m, k.M2_ELF), _ => false }
+}
+pub fn Game.see_id(g: Game, id: i64) -> bool { if g.mon_i(id) is .Some(i) { g.sees_mon(i) } else { false } }
+
+pub fn Game.bare_name(g: Game, i: u64) -> str {
+    if g.hallu() { return bogus(g.moves + i.to_i64() * 7) }
+    let n = mname_sex(g.lvl.mons[i].num, g.lvl.mons[i].female)
+    if g.lvl.mons[i].shk is .Some(s) { return s.name.clone() }
+    n
+}
+/// "the newt", "Fido", "it".
+pub fn Game.mon_nam(g: Game, i: u64) -> str {
+    if !g.sees_mon(i) && !(g.u.swallowed && g.u.stuck == g.lvl.mons[i].id) { return "it" }
+    g.mon_nam_known(i)
+}
+pub fn Game.mon_nam_known(g: Game, i: u64) -> str {
+    if g.hallu() { return "the ${g.bare_name(i)}" }
+    if g.lvl.mons[i].name.len() > 0 && g.lvl.mons[i].num != k.PM_GHOST { return g.lvl.mons[i].name.clone() }
+    if g.lvl.mons[i].num == k.PM_GHOST && g.lvl.mons[i].name.len() > 0 { return "${s_suffix(g.lvl.mons[i].name)} ghost" }
+    if g.lvl.mons[i].shk is .Some(s) { return s.name.clone() }
+    let n = g.bare_name(i)
+    if g.lvl.mons[i].priest is .Some(p) { let who = g.god(p.align); return "the ${if g.lvl.mons[i].peaceful { "" } else { "angry " }}$n of $who" }
+    if f2(g.lvl.mons[i].num, k.M2_PNAME) { return n }
+    if g.lvl.mons[i].invis && g.sees_invis() { return "the invisible $n" }
+    "the $n"
+}
+pub fn Game.Mon_nam(g: Game, i: u64) -> str { cap(g.mon_nam(i)) }
+/// "a newt", for first sight.
+pub fn Game.a_mon(g: Game, i: u64) -> str {
+    let n = g.mon_nam_known(i)
+    if g.lvl.mons[i].name.len() == 0 && n.starts_with("the ") && !unique(g.lvl.mons[i].num) { let r: str = n[4..].clone(); an(r) } else { n }
+}
+/// Name with a possessive, pets included: "your kitten".
+pub fn Game.y_mon(g: Game, i: u64) -> str {
+    if g.lvl.mons[i].tame > 0 && g.lvl.mons[i].name.len() == 0 && g.sees_mon(i) && !g.hallu() { return "your ${g.bare_name(i)}" }
+    g.mon_nam(i)
+}
+pub fn bogus(seed: i64) -> str {
+    let lines = std.text.split_views(data.BOGUSMON, "\n")
+    let i = (seed.abs().to_u64() * 2654435761 >> 7u64) % lines.len()
+    let s: view str = lines[i]
+    if s.len() == 0 { return "jumbo shrimp" }
+    let c = s.byte(0)
+    if c == '-' || c == '_' || c == '+' || c == '|' || c == '=' { let r: view str = s[1..]; return r.to_owned() }
+    s.to_owned()
+}
+pub fn he(m: Mon) -> str { if f2(m.num, k.M2_NEUTER) || !humanoid(m.num) && m.tame == 0 { "it" } else if m.female { "she" } else { "he" } }
+/// Himself, herself or itself.
+pub fn self_word(m: Mon) -> str { match he(m) { "he" => "himself", "she" => "herself", _ => "itself" } }
+pub fn his(m: Mon) -> str { if f2(m.num, k.M2_NEUTER) || !humanoid(m.num) && m.tame == 0 { "its" } else if m.female { "her" } else { "his" } }
+
+// ---- choosing ---------------------------------------------------------------------------
+
+pub fn Game.difficulty(g: Game) -> i64 {
+    if g.at_endgame() { return g.depth_of(LevId { dnum: DN_DOOM, dlev: max(g.dgn[0].levels, 1) }) + g.u.level / 2 }
+    if g.u.amulet { return g.deepest() }
+    let r = g.depth()
+    r
+}
+priv fn Game.uncommon(g: Game, m: i64) -> bool {
+    let t = mt(m)
+    if has(t.geno, k.G_NOGEN | k.G_UNIQ) || g.vit[m.to_u64()].gone != 0 { return true }
+    if g.in_hell() { t.aln > 0 } else { has(t.geno, k.G_HELL) }
+}
+priv fn align_shift(al: i64, m: i64) -> i64 {
+    let a = mt(m).aln
+    match al { k.AM_LAWFUL => (a + 20) / 8, k.AM_NEUTRAL => (20 - a.abs()) / 4, k.AM_CHAOTIC => (20 - a) / 8, _ => 0 }
+}
+pub fn Game.rndmonst(mut g: Game, minadj: i64, maxadj: i64) -> i64 {
+    if g.u.at.dnum == DN_QUEST && g.rn2(7) != 0 { let q = g.quest_mon(); if q >= 0 { return q } }
+    let z = g.difficulty()
+    let lo = z / 6 + minadj
+    let hi = (z + g.u.level) / 2 + maxadj
+    let al = g.level_align()
+    let upper = g.is_level("rogue")
+    let total: i64 = 0
+    let pick: i64 = - 1
+    for m in 0..k.SPECIAL_PM {
+        let t = mt(m)
+        if t.diff < lo || t.diff > hi || g.uncommon(m) || g.in_hell() && has(t.geno, k.G_NOHELL) { continue }
+        if upper { let c = data.MCLASSES[t.sym.to_u64()].ch; if c < 65 || c > 90 { continue } }
+        if g.at_endgame() && !g.is_level("astral") && wrong_plane(g, m) { continue }
+        let w = (t.geno & k.G_FREQ) + align_shift(al, m)
+        if g.lvl.hot && has(t.res, k.MR_FIRE) || g.lvl.cold && has(t.res, k.MR_COLD) { w += 3 }
+        if w > 0 { total += w; if g.rn2(total) < w { pick = m } }
+    }
+    pick
+}
+fn wrong_plane(g: Game, m: i64) -> bool {
+    if g.is_level("earth") { return m != k.PM_EARTH_ELEMENTAL && !phaser(m) }
+    if g.is_level("water") { return !swimmer(m) && m != k.PM_WATER_ELEMENTAL }
+    if g.is_level("fire") { return !has(mt(m).res, k.MR_FIRE) }
+    if g.is_level("air") { return !(flyer(m) && mt(m).sym != k.S_TRAPPER) && !floater(m) }
+    false
+}
+pub fn Game.rndmonnum(mut g: Game) -> i64 {
+    let m = g.rndmonst(0, 0)
+    if m >= 0 { return m }
+    for _ in 0..500 { let i = g.rn2(k.SPECIAL_PM); if mt(i).geno & (k.G_UNIQ | k.G_NOGEN | (if g.in_hell() { k.G_NOHELL } else { k.G_HELL })) == 0 { return i } }
+    k.PM_NEWT
+}
+/// A random monster of one class, weighted by how suitable it is here.
+pub fn Game.mkclass(mut g: Game, sym: i64, ignore: i64) -> i64 {
+    let maxl = g.difficulty() / 2 + 6
+    let list: Vec<(i64, i64)> = []
+    let total: i64 = 0
+    for m in 0..k.SPECIAL_PM {
+        let t = mt(m)
+        if t.sym != sym || has(t.geno & ~ignore, k.G_NOGEN | k.G_UNIQ) || g.vit[m.to_u64()].gone != 0 { continue }
+        if !g.in_hell() && has(t.geno & ~ignore, k.G_HELL) || g.in_hell() && has(t.geno, k.G_NOHELL) && sym != k.S_HUMAN { continue }
+        if list.len() > 0 && t.lvl > maxl && t.diff > mt(list[list.len() - 1].0).diff && g.one(2) { break }
+        let f = max(t.geno & k.G_FREQ, if ignore != 0 { 1 } else { 0 })
+        if f > 0 { let w = f + 1 - (if t.lvl > g.u.level * 2 { 1 } else { 0 }); total += w; list.push((m, w)) }
+    }
+    if total == 0 { return - 1 }
+    let r = g.rnd(total)
+    for (m, w) in list { r -= w; if r <= 0 { return m } }
+    return - 1
+}
+pub fn char_class(c: u8) -> i64 { for i in 1..data.MCLASSES.len() { if data.MCLASSES[i].ch == c.to_i64() { return i.to_i64() } }; 0 }
+pub fn char_oclass(c: u8) -> i64 { for i in 1..data.OCLASSES.len() { if data.OCLASSES[i].ch == c.to_i64() { return i.to_i64() } }; 0 }
+
+pub fn Game.adj_lev(g: Game, m: i64) -> i64 {
+    let t = mt(m)
+    if m == k.PM_WIZARD_OF_YENDOR { return min(t.lvl + g.vit[m.to_u64()].died, 49) }
+    if t.lvl > 49 { return 50 }
+    let r = t.lvl
+    let d = g.difficulty() - r
+    if d < 0 { r -= 1 } else { r += d / 5 }
+    let e = g.u.level - t.lvl
+    if e > 0 { r += e / 4 }
+    clamp(r, 0, min(3 * t.lvl / 2, 49))
+}
+pub fn golem_hp(m: i64) -> i64 { match m { k.PM_STRAW_GOLEM => 20, k.PM_PAPER_GOLEM => 20, k.PM_ROPE_GOLEM => 30, k.PM_LEATHER_GOLEM => 40, k.PM_GOLD_GOLEM => 60, k.PM_WOOD_GOLEM => 50, k.PM_FLESH_GOLEM => 40, k.PM_CLAY_GOLEM => 70, k.PM_STONE_GOLEM => 100, k.PM_GLASS_GOLEM => 80, k.PM_IRON_GOLEM => 120, _ => 40 } }
+pub fn Game.set_hp(mut g: Game, mut m: Mon) {
+    let t = mt(m.num)
+    m.lev = g.adj_lev(m.num)
+    let h: i64 = if is_golem(m.num) { golem_hp(m.num) } else if is_rider(m.num) { g.d(10, 8) } else if t.lvl > 49 { m.lev = (2 * (t.lvl - 6)) / 4; 2 * (t.lvl - 6) } else if t.sym == k.S_DRAGON && m.num >= k.PM_GRAY_DRAGON { 4 * m.lev + g.d(m.lev, 4) } else if m.lev == 0 { g.rnd(4) } else { g.d(m.lev, 8) }
+    if h <= max(m.lev, 1) { h += 1 }
+    m.hp = h
+    m.hpmax = h
+}
+/// The part a monster plays for this hero. The Tourist's enemy is the Rogue's master, so the
+/// table alone can't say.
+pub fn Game.station(g: Game, m: i64) -> i64 {
+    let r = clamp(g.u.role, 0, 12).to_u64()
+    if m == data.ROLES[r].nemesis { k.MS_NEMESIS } else if m == data.ROLES[r].leader { k.MS_LEADER } else { mt(m).snd }
+}
+/// What a monster waits for and covets.
+pub fn Game.habits(g: Game, m: i64) -> i64 {
+    let p = g.station(m)
+    if p == k.MS_NEMESIS { mt(m).f3 & ~k.M3_CLOSE | k.M3_WANTSARTI | k.M3_WAITFORU } else if p == k.MS_LEADER { mt(m).f3 | k.M3_CLOSE } else { mt(m).f3 }
+}
+/// A monster's alignment; the hero's own leader and guardians share the hero's.
+pub fn Game.leaning(g: Game, m: i64) -> i64 {
+    let r = clamp(g.u.role, 0, 12).to_u64()
+    if m == data.ROLES[r].leader || m == data.ROLES[r].guard { g.u.align0 * 3 } else { mt(m).aln }
+}
+pub fn Game.peace_minded(mut g: Game, m: i64) -> bool {
+    let t = mt(m)
+    let part = g.station(m)
+    if part == k.MS_NEMESIS { return false }
+    if f2(m, k.M2_PEACEFUL) || part == k.MS_LEADER || part == k.MS_GUARDIAN { return true }
+    if f2(m, k.M2_HOSTILE) { return false }
+    let r = g.race()
+    if has(t.f2, r.lovers) { return true }
+    if has(t.f2, r.haters) { return false }
+    if sgn(t.aln) != sgn(g.u.align) || t.aln < 0 && g.u.amulet { return false }
+    if f2(m, k.M2_MINION) { return g.u.record >= 0 }
+    g.rn2(16 + max(g.u.record, - 15)) != 0 && g.rn2(2 + t.aln.abs()) != 0
+}
+pub fn Game.set_malign(g: Game, mut m: Mon) {
+    let a = g.leaning(m.num)
+    if m.priest is .Some(p) { a = if p.align == k.A_NONE { k.A_NONE } else { p.align * 5 } }
+    let same = sgn(a) == sgn(g.u.align)
+    m.malign = if g.station(m.num) == k.MS_LEADER { - 20 }
+        else if a == k.A_NONE { if m.peaceful { 0 } else { 20 } }
+        else if f2(m.num, k.M2_PEACEFUL) && g.station(m.num) != k.MS_NEMESIS { (if m.peaceful { - 3 } else { 3 }) * max(5, a.abs()) }
+        else if f2(m.num, k.M2_HOSTILE) || g.station(m.num) == k.MS_NEMESIS { if same { 0 } else { max(5, a.abs()) } }
+        else if same { if m.peaceful { - 3 * max(3, a.abs()) } else { max(3, a.abs()) } }
+        else { a.abs() }
+}
+
+priv const GN: [str; 12] = ["Adri", "Andries", "Andreas", "Bert", "David", "Dirk", "Emile", "Frans", "Fred", "Greg", "Hether", "Jay"]
+
+// ---- making -----------------------------------------------------------------------------
+
+pub const MM_NOGRP: i64 = 1
+pub const MM_ANGRY: i64 = 2
+pub const MM_ASLEEP: i64 = 4
+pub const MM_NOINV: i64 = 8
+pub const MM_ADJ: i64 = 16
+pub const MM_PEACE: i64 = 32
+pub const MM_NOMSG: i64 = 64
+pub const MM_TAME: i64 = 128
+
+/// Whether a monster of kind `m` can stand at a square.
+pub fn Game.goodpos(g: Game, x: i64, y: i64, m: i64) -> bool {
+    if !isok(x, y) || g.u.x == x && g.u.y == y && g.u.at == g.lvl.id && !g.making() || g.mon_at(x, y) is .Some(_) { return false }
+    let t = g.typ(x, y)
+    if m >= 0 {
+        if g.is_pool(x, y) { return swimmer(m) || flyer(m) || floater(m) || clinger(m) && !g.at_water() || m == k.PM_WATER_ELEMENTAL || f1(m, k.M1_AMPHIBIOUS) }
+        if mt(m).sym == k.S_EEL { return false }
+        if g.is_lava(x, y) { return flyer(m) || floater(m) || m == k.PM_SALAMANDER || m == k.PM_FIRE_ELEMENTAL || m == k.PM_FIRE_VORTEX || m == k.PM_FLAMING_SPHERE || m == k.PM_RED_DRAGON }
+        if phaser(m) && g.may_pass(x, y) { return true }
+    }
+    if t <= k.DOOR && !(t == k.DOOR && !g.door_shut(x, y)) || t == k.IRONBARS { return false }
+    if g.boulder_at(x, y) && !(m >= 0 && f2(m, k.M2_ROCKTHROW)) { return false }
+    true
+}
+/// A free square as near (x, y) as possible.
+pub fn Game.near_spot(mut g: Game, x: i64, y: i64, m: i64) -> Option<Pos> {
+    if g.goodpos(x, y, m) { return .Some(Pos { x, y }) }
+    for r in 1..COLNO {
+        let ok: Vec<Pos> = []
+        for a in x - r..x + r + 1 { for b in y - r..y + r + 1 { if distmin(a, b, x, y) == r && g.goodpos(a, b, m) { ok.push(Pos { x: a, y: b }) } } }
+        if ok.len() > 0 { return .Some(ok[g.rn2(ok.len().to_i64()).to_u64()]) }
+    }
+    .None
+}
+/// Makes a monster (a random one when `num0` is negative) and returns its id, or 0.
+pub fn Game.makemon(mut g: Game, num0: i64, x0: i64, y0: i64, fl: i64) -> i64 {
+    let num = num0
+    let (x, y) = (x0, y0)
+    if x == 0 && y == 0 {
+        let found = false
+        for _ in 0..200 {
+            x = g.rn1(COLNO - 3, 2)
+            y = g.rn2(ROWNO)
+            if (g.making() || !g.cansee(x, y)) && g.goodpos(x, y, num) { found = true; break }
+        }
+        if !found { return 0 }
+    }
+    if num < 0 {
+        for _ in 0..50 { num = g.rndmonst(0, 0); if num < 0 { return 0 }; if g.goodpos(x, y, num) { break } }
+    }
+    if has(fl, MM_ADJ) || !g.goodpos(x, y, num) {
+        if !has(fl, MM_ADJ) && g.mon_at(x, y) is .None && !(g.u.x == x && g.u.y == y) { return 0 }
+        let Some(p) = g.near_spot(x, y, num) else { return 0 }
+        x = p.x; y = p.y
+    }
+    let vi = num.to_u64()
+    if g.vit[vi].gone != 0 && !g.making() { return 0 }
+    if unique(num) { if g.vit[vi].born > 0 && num != k.PM_WIZARD_OF_YENDOR && !is_rider(num) { return 0 }; g.vit[vi].gone |= k.G_EXTINCT }
+    g.vit[vi].born = min(g.vit[vi].born + 1, 255)
+    let t = mt(num)
+    let m = Mon { id: g.newid(), num, x, y, lastmove: g.moves }
+    m.female = if f2(num, k.M2_FEMALE) { true } else if f2(num, k.M2_MALE) { false } else { g.one(2) }
+    g.set_hp(mut m)
+    m.peaceful = if has(fl, MM_ANGRY) { false } else if has(fl, MM_PEACE) { true } else { g.peace_minded(num) }
+    m.speed = 0
+    match t.sym {
+        k.S_MIMIC => g.disguise(mut m),
+        k.S_SPIDER | k.S_SNAKE => if g.making() { g.mkobj_at(0, x, y); m.hidden = f1(num, k.M1_CONCEAL) },
+        k.S_LIGHT | k.S_ELEMENTAL => if num == k.PM_STALKER || num == k.PM_BLACK_LIGHT { m.invis = true; m.perminvis = true },
+        k.S_EEL => m.hidden = g.is_pool(x, y),
+        k.S_LEPRECHAUN => m.sleeping = true,
+        k.S_JABBERWOCK | k.S_NYMPH => m.sleeping = g.rn2(5) != 0 && !g.u.amulet,
+        k.S_ORC => if g.is_race(k.PM_ELF) { m.peaceful = false },
+        k.S_UNICORN => if sgn(g.u.align) == sgn(t.aln) && num <= k.PM_BLACK_UNICORN { m.peaceful = true },
+        k.S_BAT => if g.in_hell() { m.speed = 2; m.permspeed = 2 },
+        _ => (),
+    }
+    if f1(num, k.M1_HIDE) && g.making() && t.sym != k.S_MIMIC { m.hidden = true }
+    if num == k.PM_CHAMELEON || num == k.PM_DOPPELGANGER || num == k.PM_SANDESTIN { if !g.prop(k.PROT_FROM_SHAPE_CHANGERS) { m.cham = num } }
+    let extra: i64 = match num { k.PM_VLAD_THE_IMPALER => k.CANDELABRUM_OF_INVOCATION, k.PM_CROESUS => k.TWO_HANDED_SWORD, k.PM_PESTILENCE => k.POT_SICKNESS, _ => if g.station(num) == k.MS_NEMESIS { k.BELL_OF_OPENING } else { 0 } }
+    if num == k.PM_WIZARD_OF_YENDOR { g.wizcnt += 1 }
+    if num == k.PM_GHOST { m.name = GN[g.rn2(12).to_u64()].clone() }
+    if g.making() && (demon(num) && !unique(num) || num == k.PM_WUMPUS || num == k.PM_LONG_WORM || num == k.PM_GIANT_EEL) && !g.u.amulet && g.rn2(5) != 0 { m.sleeping = true }
+    if t.snd == k.MS_BRIBE && f2(num, k.M2_PRINCE) { m.peaceful = true; m.invis = true; m.perminvis = true; if g.wields_art(k.ART_EXCALIBUR) || g.wields_art(k.ART_DEMONBANE) { m.peaceful = false } }
+    if has(fl, MM_ASLEEP) { m.sleeping = true }
+    if num == k.PM_LONG_WORM { let n = g.rn2(5); for _ in 0..n { m.tail.push(Pos { x, y }) } }
+    if (num == k.PM_ALIGNED_CLERIC || num == k.PM_HIGH_CLERIC) && !g.making() { let a = g.rn2(3) - 1; m.minion = true; m.priest = .Some(Priest { align: a }); m.peaceful = a == g.u.align && g.rn2(3) != 0 }
+    g.set_malign(mut m)
+    if !has(fl, MM_NOINV) {
+        if extra > 0 { g.mongets(mut m, extra) }
+        if armed(num) { g.arm_monster(mut m) }
+        g.equip_monster(mut m)
+        g.dress_monster(mut m)
+    }
+    if has(g.habits(num), k.M3_WAITFORU) || has(g.habits(num), k.M3_CLOSE) { m.wait = true }
+    if m.cham >= 0 && g.making() { m.move_ = 0 }
+    let id = m.id
+    g.lvl.mons.push(move m)
+    if num0 < 0 && !has(fl, MM_NOGRP) {
+        if has(t.geno, k.G_SGROUP) && g.one(2) { g.make_group(id, 3) }
+        else if has(t.geno, k.G_LGROUP) { g.make_group(id, if g.rn2(3) != 0 { 10 } else { 3 }) }
+    }
+    if !g.making() && !has(fl, MM_NOMSG) {
+        if g.mon_i(id) is .Some(i) { if g.sees_mon(i) && num0 >= - 1 && g.moves > 1 { let nm = cap(g.a_mon(i)); g.pline("$nm suddenly appears${if next2(x, y, g.u.x, g.u.y) { " next to you" } else { "" }}!") } }
+    }
+    id
+}
+priv fn Game.make_group(mut g: Game, id: i64, n: i64) {
+    let Some(i) = g.mon_i(id) else { return }
+    let (num, x, y) = (g.lvl.mons[i].num, g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let c = max(g.rnd(n) / (if g.u.level < 3 { 4 } else if g.u.level < 5 { 2 } else { 1 }), 1)
+    for _ in 0..c { if !g.peace_minded(num) { let _ = g.makemon(num, x, y, MM_NOGRP | MM_ADJ | MM_ANGRY | MM_NOMSG) } }
+}
+/// What a mimic pretends to be.
+pub fn Game.disguise(mut g: Game, mut m: Mon) {
+    let (x, y) = (m.x, m.y)
+    let rm = g.room_at(x, y)
+    let rt: i64 = if rm >= 0 { g.lvl.rooms[rm.to_u64()].rtype } else { 0 }
+    if g.is_door(x, y) || g.wall_like(x, y) { m.ap = 1; m.appear = k.S_vcdoor; return }
+    if rt == k.TEMPLE { m.ap = 1; m.appear = k.S_altar; return }
+    if g.lvl.maze && g.rn2(2) != 0 { m.ap = 2; m.appear = k.STATUE; return }
+    if rt == k.ZOO || rt == k.VAULT { m.ap = 2; m.appear = k.GOLD_PIECE; return }
+    if rt >= k.SHOPBASE {
+        let c = g.shop_item(rt)
+        m.ap = 2
+        m.appear = if c < 0 { - c } else { g.random_type(c) }
+        return
+    }
+    if g.one(3) { m.ap = 1; m.appear = if g.one(2) { k.S_upstair } else { k.S_dnstair } }
+    else { m.ap = 2; m.appear = match g.rn2(5) { 0 => k.STRANGE_OBJECT, 1 => k.BOULDER, 2 => k.CHEST, _ => { let c = g.rn1(k.GEM_CLASS - k.WEAPON_CLASS + 1, k.WEAPON_CLASS); g.random_type(c) } }; if m.appear == 0 { m.appear = k.CHEST } }
+}
+
+// ---- equipment --------------------------------------------------------------------------
+
+pub fn mon_take(mut m: Mon, move o: Obj) { o.worn = 0; o.x = 0; o.let_ = 0; m.inv.push(move o) }
+pub fn Game.mongets(mut g: Game, mut m: Mon, otyp: i64) {
+    let o = g.mksobj(otyp, true, false)
+    if mt(m.num).sym == k.S_DEMON && o.blessed { o.curse() }
+    if f2(m.num, k.M2_PRINCE) { if (o.cls == k.WEAPON_CLASS) && o.spe < 1 { o.spe = 1 } else if o.cls == k.ARMOR_CLASS && o.spe < 0 { o.spe = 0 } }
+    if otyp == k.CANDELABRUM_OF_INVOCATION { o.spe = 0; o.age = 0; o.cursed = false; o.blessed = false }
+    if otyp == k.BELL_OF_OPENING { o.cursed = false; o.blessed = false }
+    if otyp == k.SPE_BOOK_OF_THE_DEAD { o.curse() }
+    mon_take(mut m, move o)
+}
+priv fn Game.gets_many(mut g: Game, mut m: Mon, otyp: i64, n: i64) { let o = g.mksobj(otyp, true, false); o.quan = g.rn1(n, 3); if otyp == k.ORCISH_ARROW { o.poisoned = true }; mon_take(mut m, move o) }
+priv fn Game.maybe(mut g: Game, mut m: Mon, chance: i64, a: i64, b: i64) { if g.one(chance) { let t = if g.one(2) { a } else { b }; g.mongets(mut m, t) } }
+
+priv fn Game.arm_monster(mut g: Game, mut m: Mon) {
+    let n = m.num
+    match mt(n).sym {
+        k.S_GIANT => { if g.one(2) { g.mongets(mut m, if n != k.PM_ETTIN { k.BOULDER } else { k.CLUB }) }; if n != k.PM_ETTIN { g.maybe(mut m, 5, k.TWO_HANDED_SWORD, k.BATTLE_AXE) } }
+        k.S_HUMAN => {
+            if f2(n, k.M2_MERC) {
+                let (a, b): (i64, i64) = (0, 0)
+                match n {
+                    k.PM_WATCHMAN | k.PM_SOLDIER => if g.one(3) { while true { a = g.rn1(k.BEC_DE_CORBIN - k.PARTISAN + 1, k.PARTISAN); if ot(a).sub == k.P_POLEARMS { break } }; b = if g.one(2) { k.DAGGER } else { k.KNIFE } } else { a = if g.one(2) { k.SPEAR } else { k.SHORT_SWORD } },
+                    k.PM_SERGEANT => a = if g.one(2) { k.FLAIL } else { k.MACE },
+                    k.PM_LIEUTENANT => a = if g.one(2) { k.BROADSWORD } else { k.LONG_SWORD },
+                    k.PM_CAPTAIN | k.PM_WATCH_CAPTAIN => a = if g.one(2) { k.LONG_SWORD } else { k.SILVER_SABER },
+                    _ => { if g.one(4) { a = k.DAGGER }; if g.one(7) { b = k.SPEAR } }
+                }
+                if a > 0 { g.mongets(mut m, a) }
+                if b == 0 && a != k.DAGGER && g.one(4) { b = k.KNIFE }
+                if b > 0 { g.mongets(mut m, b) }
+            } else if is_elf(n) {
+                if g.one(2) { g.maybe(mut m, 1, k.ELVEN_MITHRIL_COAT, k.ELVEN_CLOAK) }
+                if g.one(2) { g.mongets(mut m, k.ELVEN_LEATHER_HELM) } else if g.one(4) { g.mongets(mut m, k.ELVEN_BOOTS) }
+                if g.one(2) { g.mongets(mut m, k.ELVEN_DAGGER) }
+                match g.rn2(3) {
+                    0 => { if g.one(4) { g.mongets(mut m, k.ELVEN_SHIELD) }; if g.rn2(3) != 0 { g.mongets(mut m, k.ELVEN_SHORT_SWORD) }; g.mongets(mut m, k.ELVEN_BOW); g.gets_many(mut m, k.ELVEN_ARROW, 12) }
+                    1 => { g.mongets(mut m, k.ELVEN_BROADSWORD); if g.one(2) { g.mongets(mut m, k.ELVEN_SHIELD) } }
+                    _ => if g.one(2) { g.mongets(mut m, k.ELVEN_SPEAR); g.mongets(mut m, k.ELVEN_SHIELD) },
+                }
+                if n == k.PM_ELVEN_MONARCH { if g.rn2(3) != 0 { g.mongets(mut m, k.PICK_AXE) }; if g.one(50) { g.mongets(mut m, k.CRYSTAL_BALL) } }
+            } else if mt(n).snd == k.MS_PRIEST { let o = g.mksobj(k.MACE, false, false); o.spe = g.rnd(3); if g.one(2) { o.curse() }; mon_take(mut m, move o) }
+            else if n == k.PM_NINJA { g.mongets(mut m, if g.rn2(4) != 0 { k.SHURIKEN } else { k.DART }); g.mongets(mut m, if g.rn2(4) != 0 { k.SHORT_SWORD } else { k.AXE }) }
+            else if g.station(n) == k.MS_GUARDIAN { g.maybe(mut m, 1, k.LONG_SWORD, k.DAGGER); g.maybe(mut m, 1, k.LEATHER_ARMOR, k.CHAIN_MAIL); g.maybe(mut m, 2, k.LOW_BOOTS, k.HIGH_BOOTS) }
+        }
+        k.S_ANGEL => if humanoid(n) {
+            let sword = g.rn2(3) != 0
+            let o = g.mksobj(if sword { k.LONG_SWORD } else { k.SILVER_MACE }, false, false)
+            o.bless(); o.proof = true; o.spe = g.rn2(4) + (if sword { 0 } else { 3 })
+            mon_take(mut m, move o)
+            let s = g.mksobj(if g.one(4) || f2(n, k.M2_LORD) { k.SHIELD_OF_REFLECTION } else { k.LARGE_SHIELD }, false, false)
+            s.proof = true; s.spe = 0
+            mon_take(mut m, move s)
+        },
+        k.S_HUMANOID => if n == k.PM_HOBBIT {
+            match g.rn2(3) { 0 => g.mongets(mut m, k.DAGGER), 1 => g.mongets(mut m, k.ELVEN_DAGGER), _ => { g.mongets(mut m, k.SLING); g.gets_many(mut m, k.ROCK, 6) } }
+            if g.one(10) { g.mongets(mut m, k.ELVEN_MITHRIL_COAT) }
+            if g.one(10) { g.mongets(mut m, k.DWARVISH_CLOAK) }
+        } else if is_dwarf(n) {
+            if g.rn2(7) != 0 { g.mongets(mut m, k.DWARVISH_CLOAK) }
+            if g.rn2(7) != 0 { g.mongets(mut m, k.IRON_SHOES) }
+            if g.one(4) {
+                g.mongets(mut m, k.DWARVISH_SHORT_SWORD)
+                if g.one(2) { g.mongets(mut m, k.DWARVISH_MATTOCK) } else { g.maybe(mut m, 1, k.AXE, k.DWARVISH_SPEAR); g.mongets(mut m, k.DWARVISH_ROUNDSHIELD) }
+                g.mongets(mut m, k.DWARVISH_IRON_HELM)
+                if g.one(3) { g.mongets(mut m, k.DWARVISH_MITHRIL_COAT) }
+            } else { g.mongets(mut m, if g.one(3) { k.PICK_AXE } else { k.DAGGER }) }
+        },
+        k.S_KOP => { if g.one(4) { g.gets_many(mut m, k.CREAM_PIE, 2) }; g.maybe(mut m, 3, k.CLUB, k.RUBBER_HOSE) }
+        k.S_ORC => {
+            if g.one(2) { g.mongets(mut m, k.ORCISH_HELM) }
+            let w = if n != k.PM_ORC_CAPTAIN { n } else if g.one(2) { k.PM_MORDOR_ORC } else { k.PM_URUK_HAI }
+            if w == k.PM_MORDOR_ORC { for t in [k.SCIMITAR, k.ORCISH_SHIELD, k.KNIFE, k.ORCISH_CHAIN_MAIL] { if g.one(3) { g.mongets(mut m, t) } } }
+            else if w == k.PM_URUK_HAI { for t in [k.ORCISH_CLOAK, k.ORCISH_SHORT_SWORD, k.IRON_SHOES, k.URUK_HAI_SHIELD] { if g.one(3) { g.mongets(mut m, t) } }; if g.one(3) { g.mongets(mut m, k.ORCISH_BOW); g.gets_many(mut m, k.ORCISH_ARROW, 12) } }
+            else if n != k.PM_ORC_SHAMAN && g.one(2) { g.mongets(mut m, if n == k.PM_GOBLIN || g.one(2) { k.ORCISH_DAGGER } else { k.SCIMITAR }) }
+        }
+        k.S_OGRE => g.mongets(mut m, if g.one(if n == k.PM_OGRE_TYRANT { 3 } else if n == k.PM_OGRE_LEADER { 6 } else { 12 }) { k.BATTLE_AXE } else { k.CLUB }),
+        k.S_TROLL => if g.one(2) { g.mongets(mut m, match g.rn2(4) { 0 => k.RANSEUR, 1 => k.PARTISAN, 2 => k.GLAIVE, _ => k.SPETUM }) },
+        k.S_KOBOLD => if g.one(4) { g.gets_many(mut m, k.DART, 12) },
+        k.S_CENTAUR => if g.one(2) { if n == k.PM_FOREST_CENTAUR { g.mongets(mut m, k.BOW); g.gets_many(mut m, k.ARROW, 12) } else { g.mongets(mut m, k.CROSSBOW); g.gets_many(mut m, k.CROSSBOW_BOLT, 12) } },
+        k.S_WRAITH => { g.mongets(mut m, k.KNIFE); g.mongets(mut m, k.LONG_SWORD) }
+        k.S_ZOMBIE => { if g.one(4) { g.mongets(mut m, k.LEATHER_ARMOR) }; if g.one(4) { g.mongets(mut m, if g.rn2(3) != 0 { k.KNIFE } else { k.SHORT_SWORD }) } }
+        k.S_LIZARD => if n == k.PM_SALAMANDER { g.mongets(mut m, if g.rn2(7) != 0 { k.SPEAR } else if g.rn2(3) != 0 { k.TRIDENT } else { k.STILETTO }) },
+        _ => {
+            match n { k.PM_BALROG => { g.mongets(mut m, k.BULLWHIP); g.mongets(mut m, k.BROADSWORD) }, k.PM_ORCUS => g.mongets(mut m, k.WAN_DEATH), k.PM_HORNED_DEVIL => g.mongets(mut m, if g.rn2(4) != 0 { k.TRIDENT } else { k.BULLWHIP }), k.PM_DISPATER => g.mongets(mut m, k.WAN_STRIKING), k.PM_YEENOGHU => g.mongets(mut m, k.FLAIL), _ => () }
+            if !(mt(n).sym == k.S_DEMON && !demon(n)) {
+                let bias = (if f2(n, k.M2_LORD) { 1 } else { 0 }) + (if f2(n, k.M2_PRINCE) { 2 } else { 0 }) + (if f2(n, k.M2_NASTY) { 1 } else { 0 })
+                let st = strong(n)
+                match g.rnd(14 - 2 * bias) {
+                    1 => if st { g.mongets(mut m, k.BATTLE_AXE) } else { g.gets_many(mut m, k.DART, 12) },
+                    2 => if st { g.mongets(mut m, k.TWO_HANDED_SWORD) } else { g.mongets(mut m, k.CROSSBOW); g.gets_many(mut m, k.CROSSBOW_BOLT, 12) },
+                    3 => { g.mongets(mut m, k.BOW); g.gets_many(mut m, k.ARROW, 12) }
+                    4 => if st { g.mongets(mut m, k.LONG_SWORD) } else { g.gets_many(mut m, k.DAGGER, 3) },
+                    5 => g.mongets(mut m, if st { k.LUCERN_HAMMER } else { k.AKLYS }),
+                    _ => (),
+                }
+            }
+        }
+    }
+    if m.lev > g.rn2(75) { let t = g.offensive_item(m); if t > 0 { g.mongets(mut m, t) } }
+}
+priv fn Game.offensive_item(mut g: Game, m: Mon) -> i64 {
+    let n = m.num
+    if f1(n, k.M1_ANIMAL) || has_attack(n, k.AT_EXPL) || mindless(n) || mt(n).sym == k.S_GHOST || mt(n).sym == k.S_KOP { return 0 }
+    let d = mt(n).diff
+    if d > 7 && g.one(35) { return k.WAN_DEATH }
+    match g.rn2(9 - (if d < 4 { 1 } else { 0 }) + 4 * (if d > 6 { 1 } else { 0 })) { 0 => k.WAN_STRIKING, 1 => k.POT_ACID, 2 => k.POT_CONFUSION, 3 => k.POT_BLINDNESS, 4 => k.POT_SLEEPING, 5 => k.POT_PARALYSIS, 6 | 7 => k.WAN_MAGIC_MISSILE, 8 => k.WAN_SLEEP, 9 => k.WAN_UNDEAD_TURNING, 10 => k.WAN_LIGHTNING, 11 => k.WAN_FIRE, _ => k.WAN_COLD }
+}
+priv fn Game.defensive_item(mut g: Game, m: Mon) -> i64 {
+    let n = m.num
+    if f1(n, k.M1_ANIMAL) || has_attack(n, k.AT_EXPL) || mindless(n) || mt(n).sym == k.S_GHOST || mt(n).sym == k.S_KOP { return 0 }
+    let d = mt(n).diff
+    match g.rn2(8 + (if d > 3 { 1 } else { 0 }) + (if d > 6 { 1 } else { 0 }) + (if d > 8 { 1 } else { 0 })) { 0 | 1 | 6 | 9 => if g.one(3) { k.WAN_TELEPORTATION } else { k.SCR_TELEPORTATION }, 2 => k.SCR_CREATE_MONSTER, 3 => k.POT_HEALING, 4 => k.POT_EXTRA_HEALING, 5 => if n != k.PM_PESTILENCE { k.POT_FULL_HEALING } else { k.POT_SICKNESS }, 7 => k.WAN_DIGGING, 8 => if g.one(3) { k.WAN_CREATE_MONSTER } else { k.SCR_CREATE_MONSTER }, _ => k.WAN_DIGGING }
+}
+priv fn Game.misc_item(mut g: Game, m: Mon) -> i64 {
+    let n = m.num
+    if f1(n, k.M1_ANIMAL) || has_attack(n, k.AT_EXPL) || mindless(n) || mt(n).sym == k.S_GHOST || mt(n).sym == k.S_KOP { return 0 }
+    if mt(n).diff < 6 && g.one(30) { return if g.rn2(6) != 0 { k.POT_POLYMORPH } else { k.WAN_POLYMORPH } }
+    if g.one(40) && !nonliving(n) { return k.AMULET_OF_LIFE_SAVING }
+    match g.rn2(3) { 0 => k.POT_GAIN_LEVEL, 1 => if g.rn2(6) != 0 && !m.invis { k.POT_INVISIBILITY } else { k.WAN_MAKE_INVISIBLE }, _ => if g.rn2(6) != 0 { k.POT_SPEED } else { k.WAN_SPEED_MONSTER } }
+}
+pub fn Game.mon_gold(mut g: Game, mut m: Mon, n: i64) { if n > 0 { let o = g.mksobj(k.GOLD_PIECE, false, false); o.quan = n; mon_take(mut m, move o) } }
+priv fn Game.equip_monster(mut g: Game, mut m: Mon) {
+    let n = m.num
+    match mt(n).sym {
+        k.S_HUMAN => if f2(n, k.M2_MERC) {
+            let ac: i64 = match n { k.PM_GUARD => - 1, k.PM_SOLDIER | k.PM_WATCHMAN => 3, k.PM_SERGEANT => 0, k.PM_CAPTAIN => - 3, _ => - 2 }
+            let r5 = g.rn2(5) != 0
+            let body = if ac < - 1 && r5 { if g.rn2(5) != 0 { k.PLATE_MAIL } else { k.CRYSTAL_PLATE_MAIL } } else if ac < 3 && r5 { if g.rn2(3) != 0 { k.SPLINT_MAIL } else { k.BANDED_MAIL } } else if g.rn2(5) != 0 { if g.rn2(3) != 0 { k.RING_MAIL } else { k.STUDDED_LEATHER_ARMOR } } else { k.LEATHER_ARMOR }
+            g.mongets(mut m, body)
+            ac += ot(body).oc1
+            for (a, b) in [(k.HELMET, k.DENTED_POT), (k.SMALL_SHIELD, k.LARGE_SHIELD), (k.LOW_BOOTS, k.HIGH_BOOTS), (k.LEATHER_GLOVES, k.LEATHER_CLOAK)] {
+                if ac < 10 { if g.rn2(3) != 0 { g.mongets(mut m, a); ac += ot(a).oc1 } else if g.one(2) { g.mongets(mut m, b); ac += ot(b).oc1 } }
+            }
+            if n == k.PM_WATCHMAN { if g.rn2(3) != 0 { g.mongets(mut m, k.TIN_WHISTLE) } }
+            else if n == k.PM_GUARD { g.mongets(mut m, k.TIN_WHISTLE) }
+            else if n != k.PM_WATCH_CAPTAIN { if g.one(3) { g.mongets(mut m, k.K_RATION) }; if g.one(2) { g.mongets(mut m, k.C_RATION) }; if n != k.PM_SOLDIER && g.one(3) { g.mongets(mut m, k.BUGLE) } }
+        } else if n == k.PM_SHOPKEEPER {
+            g.mongets(mut m, k.SKELETON_KEY)
+            let r = g.rn2(4)
+            if r == 0 { g.mongets(mut m, k.WAN_MAGIC_MISSILE) }
+            if r <= 1 { g.mongets(mut m, k.POT_EXTRA_HEALING) }
+            if r <= 2 { g.mongets(mut m, k.POT_HEALING) }
+            g.mongets(mut m, k.WAN_STRIKING)
+        } else if mt(n).snd == k.MS_PRIEST {
+            g.mongets(mut m, if g.rn2(7) != 0 { k.ROBE } else if g.rn2(3) != 0 { k.CLOAK_OF_PROTECTION } else { k.CLOAK_OF_MAGIC_RESISTANCE })
+            g.mongets(mut m, k.SMALL_SHIELD)
+            let c = g.rn1(10, 20)
+            g.mon_gold(mut m, c)
+        },
+        k.S_NYMPH => { if g.one(2) { g.mongets(mut m, k.MIRROR) }; if g.one(2) { g.mongets(mut m, k.POT_OBJECT_DETECTION) } }
+        k.S_GIANT => if n == k.PM_MINOTAUR { if g.one(8) { g.mongets(mut m, k.WAN_DIGGING) } } else if f2(n, k.M2_GIANT) { for _ in 0..g.rn2(m.lev / 2) { let o = g.mksobj(g.rn1(k.LUCKSTONE - k.DILITHIUM_CRYSTAL, k.DILITHIUM_CRYSTAL), false, false); o.quan = g.rn1(2, 3); mon_take(mut m, move o) } },
+        k.S_WRAITH => if n == k.PM_NAZGUL { let o = g.mksobj(k.RIN_INVISIBILITY, false, false); o.curse(); mon_take(mut m, move o) },
+        k.S_LICH => if n == k.PM_MASTER_LICH && g.one(13) { g.mongets(mut m, if g.rn2(7) != 0 { k.ATHAME } else { k.WAN_NOTHING }) } else if n == k.PM_ARCH_LICH && g.one(3) { let o = g.mksobj(if g.rn2(3) != 0 { k.ATHAME } else { k.QUARTERSTAFF }, true, false); if o.spe < 2 { o.spe = g.rnd(3) }; mon_take(mut m, move o) },
+        k.S_MUMMY => if g.rn2(7) != 0 { g.mongets(mut m, k.MUMMY_WRAPPING) },
+        k.S_LEPRECHAUN => { let c = g.d(g.difficulty(), 30); g.mon_gold(mut m, c) }
+        k.S_DEMON => if n == k.PM_ICE_DEVIL && g.one(4) { g.mongets(mut m, k.SPEAR) } else if n == k.PM_ASMODEUS { g.mongets(mut m, k.WAN_COLD); g.mongets(mut m, k.WAN_FIRE) },
+        k.S_GNOME => if g.one(if g.u.at.dnum == DN_MINES && g.making() { 20 } else { 60 }) { let o = g.mksobj(if g.rn2(4) != 0 { k.TALLOW_CANDLE } else { k.WAX_CANDLE }, true, false); o.quan = 1; o.lit = !g.lit(m.x, m.y); mon_take(mut m, move o) },
+        _ => (),
+    }
+    if n == k.PM_SOLDIER && g.rn2(13) != 0 { return }
+    if m.lev > g.rn2(50) { let t = g.defensive_item(m); if t > 0 { g.mongets(mut m, t) } }
+    if m.lev > g.rn2(100) { let t = g.misc_item(m); if t > 0 { g.mongets(mut m, t) } }
+    if f2(n, k.M2_GREEDY) && g.one(5) { let c = g.d(g.difficulty(), if m.inv.len() > 0 { 5 } else { 10 }); g.mon_gold(mut m, c) }
+}
+/// Puts on the best armor a monster carries.
+pub fn Game.dress_monster(g: Game, mut m: Mon) {
+    let _ = g
+    if !can_wear(m.num) { return }
+    // Large bodies burst a suit, small ones slip out of it; some have no place for a helmet or boots.
+    let big = mt(m.num).siz >= k.MZ_LARGE || f1(m.num, k.M1_HUMANOID) == false
+    let loose = mt(m.num).siz <= k.MZ_SMALL || f1(m.num, k.M1_UNSOLID)
+    let two = false
+    for o in m.inv { if m.wielded == o.id && o.bimanual() { two = true } }
+    for (sub, mask) in [(k.ARM_SHIRT, k.W_ARMU), (k.ARM_SUIT, k.W_ARM), (k.ARM_CLOAK, k.W_ARMC), (k.ARM_HELM, k.W_ARMH), (k.ARM_SHIELD, k.W_ARMS), (k.ARM_GLOVES, k.W_ARMG), (k.ARM_BOOTS, k.W_ARMF)] {
+        let best: i64 = - 100
+        let at_: i64 = - 1
+        let fits = match mask {
+            k.W_ARMU | k.W_ARM => !big && !loose, k.W_ARMC => !big || loose && mt(m.num).siz == k.MZ_SMALL, k.W_ARMH => !(m.num == k.PM_MINOTAUR), k.W_ARMS => !two,
+            k.W_ARMF => !f1(m.num, k.M1_SLITHY) && mt(m.num).sym != k.S_CENTAUR, _ => true,
+        }
+        for i in 0..m.inv.len() {
+            if m.inv[i].worn & mask != 0 { m.inv[i].worn &= ~mask }
+            if fits && m.inv[i].cls == k.ARMOR_CLASS && m.inv[i].t().sub == sub && arm_bonus(m.inv[i]) > best { best = arm_bonus(m.inv[i]); at_ = i.to_i64() }
+        }
+        if at_ >= 0 { m.inv[at_.to_u64()].worn |= mask }
+    }
+    for i in 0..m.inv.len() { if m.inv[i].cls == k.AMULET_CLASS && (m.inv[i].otyp == k.AMULET_OF_LIFE_SAVING || m.inv[i].otyp == k.AMULET_OF_REFLECTION) { m.inv[i].worn = k.W_AMUL; break } }
+}
+/// A monster's armor class with what it wears.
+pub fn Mon.ac(m: Mon) -> i64 {
+    let r = mt(m.num).ac
+    for o in m.inv { if o.worn & W_ARMOR != 0 { r -= arm_bonus(o) } }
+    r
+}
+pub fn Mon.wears_type(m: Mon, otyp: i64) -> bool { for o in m.inv { if o.otyp == otyp && o.worn != 0 { return true } }; false }
+pub fn Mon.reflects(m: Mon) -> bool { m.wears_type(k.SHIELD_OF_REFLECTION) || m.wears_type(k.AMULET_OF_REFLECTION) || m.wears_type(k.SILVER_DRAGON_SCALE_MAIL) || m.num == k.PM_SILVER_DRAGON || m.num == k.PM_CHROMATIC_DRAGON }
+pub fn Mon.magic_resistant(m: Mon) -> bool { if m.num == k.PM_GRAY_DRAGON || m.num == k.PM_BABY_GRAY_DRAGON { return true }; for o in m.inv { if o.worn != 0 && o.t().prop == k.ANTIMAGIC { return true } }; false }
+/// Rolls a monster's resistance to an attack from an object class.
+pub fn Game.mon_resists(mut g: Game, i: u64, cls: i64) -> bool {
+    let att: i64 = match cls { k.WAND_CLASS => 12, k.TOOL_CLASS => 10, k.WEAPON_CLASS => 10, k.SCROLL_CLASS => 9, k.POTION_CLASS => 6, k.RING_CLASS => 5, _ => g.u.level }
+    let l = clamp(g.lvl.mons[i].lev, 1, 50)
+    if is_rider(g.lvl.mons[i].num) { l = 50 }
+    g.rn2(100 + att - l) < mt(g.lvl.mons[i].num).mr
+}

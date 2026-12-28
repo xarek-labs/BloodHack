@@ -1,0 +1,642 @@
+/// Hunger and everything the hero swallows. After NetHack's eat.c; a modified version,
+/// 2026-12-28; see LICENSE.
+namespace nh
+
+// Kinds of task that take several turns.
+pub const J_EAT: i64 = 1
+pub const J_TIN: i64 = 2
+pub const J_DIG: i64 = 3
+pub const J_WEAR: i64 = 4
+pub const J_DOFF: i64 = 5
+pub const J_STUDY: i64 = 6
+pub const J_LOCK: i64 = 7
+pub const J_FORCE: i64 = 8
+pub const J_ENGRAVE: i64 = 9
+pub const J_TRAP: i64 = 10
+/// Wielded a tool in order to use it: `a` is 0 to apply it, 1 to rub it.
+pub const J_AGAIN: i64 = 11
+
+// ---- choosing something carried ---------------------------------------------------------
+
+/// What was picked: a place in the inventory (-1 is bare hands) and how many (0 is all).
+pub struct Pick { i: i64, n: i64 }
+/// Asks for something carried. `lets` holds the sensible letters.
+pub fn Game.choose(mut g: Game, prompt: str, move lets: Vec<u8>, hands: bool, count: bool) -> Option<Pick> fails { Stop } {
+    if lets.len() == 0 && !hands { g.pline("You don't have anything to ${verb_of(prompt)}."); return .None }
+    match g.ask(Ask.Item { prompt: prompt.clone(), lets: move lets, hands, any: true, count })? {
+        .Item { let_, n } => {
+            if let_ == '-' { return if hands { .Some(Pick { i: - 1, n: 0 }) } else { g.pline("You mime ${verb_of(prompt)}ing something."); .None } }
+            let Some(i) = g.inv_let(let_) else { g.pline("You don't have that object."); return .None }
+            .Some(Pick { i: i.to_i64(), n: if n <= 0 || n >= g.inv[i].quan { 0 } else { n } })
+        }
+        _ => { g.say(.Dim, "Never mind."); .None }
+    }
+}
+fn verb_of(prompt: str) -> str {
+    let r: str = ""
+    for i in 0..prompt.len() { let c = prompt.byte(i); if c == '?' || c == ',' || c == '(' { break }; r.push_byte(if i == 0 { lower(c) } else { c }) }
+    let t = r.trim()
+    let rest: str = ""
+    if t.starts_with("what do you want to ") { rest = t[20..].clone() } else if t.ends_with(" what") { rest = t[0..t.len() - 5].clone() } else { rest = t }
+    rest
+}
+/// The letters of everything carried that suits a purpose.
+pub fn Game.letters(g: Game, what: i64) -> Vec<u8> { let r: Vec<u8> = []; for o in g.inv { if g.suits(o, what) { r.push(o.let_) } }; r }
+pub const F_EAT: i64 = 1
+pub const F_DRINK: i64 = 2
+pub const F_READ: i64 = 3
+pub const F_ZAP: i64 = 4
+pub const F_WEAR: i64 = 5
+pub const F_DOFF: i64 = 6
+pub const F_PUTON: i64 = 7
+pub const F_REMOVE: i64 = 8
+pub const F_WIELD: i64 = 9
+pub const F_THROW: i64 = 10
+pub const F_APPLY: i64 = 11
+pub const F_ANY: i64 = 12
+pub const F_RUB: i64 = 13
+pub const F_INVOKE: i64 = 14
+pub const F_WRITE: i64 = 15
+pub const F_TIP: i64 = 16
+pub const F_CHARGE: i64 = 17
+pub const F_UNKNOWN: i64 = 18
+pub const F_DIP: i64 = 19
+pub const F_WEAPON: i64 = 20
+pub const F_QUIVER: i64 = 21
+pub const F_OFFER: i64 = 22
+pub fn Game.suits(g: Game, o: Obj, what: i64) -> bool {
+    let c = o.cls
+    let armor = k.W_ARM | k.W_ARMC | k.W_ARMH | k.W_ARMS | k.W_ARMG | k.W_ARMF | k.W_ARMU
+    match what {
+        F_EAT => g.edible(o),
+        F_DRINK => c == k.POTION_CLASS,
+        F_READ => c == k.SCROLL_CLASS || c == k.SPBOOK_CLASS || o.otyp == k.FORTUNE_COOKIE || o.otyp == k.T_SHIRT || o.otyp == k.ALCHEMY_SMOCK || o.otyp == k.CREDIT_CARD || o.otyp == k.CAN_OF_GREASE || o.otyp == k.MAGIC_MARKER || o.otyp == k.CANDY_BAR || o.otyp == k.HAWAIIAN_SHIRT || o.art == k.ART_ORB_OF_FATE,
+        F_ZAP => c == k.WAND_CLASS,
+        F_WEAR => c == k.ARMOR_CLASS && o.worn & armor == 0,
+        F_DOFF => o.worn & armor != 0,
+        F_PUTON => (c == k.RING_CLASS || c == k.AMULET_CLASS || o.otyp == k.MEAT_RING || o.otyp == k.BLINDFOLD || o.otyp == k.TOWEL || o.otyp == k.LENSES) && o.worn & (k.W_RINGL | k.W_RINGR | k.W_AMUL | k.W_TOOL) == 0,
+        F_REMOVE => o.worn & (k.W_RINGL | k.W_RINGR | k.W_AMUL | k.W_TOOL) != 0,
+        F_WIELD => (c == k.WEAPON_CLASS || o.is_weptool()) && !has(o.worn, k.W_WEP),
+        F_THROW => c == k.WEAPON_CLASS && !has(o.worn, k.W_WEP) || c == k.COIN_CLASS || c == k.GEM_CLASS && !o.is_unique() || o.otyp == k.BOOMERANG,
+        F_QUIVER => c == k.WEAPON_CLASS && (o.is_ammo() || o.is_missile() || o.otyp == k.DAGGER || o.otyp == k.ELVEN_DAGGER || o.otyp == k.ORCISH_DAGGER || o.otyp == k.SILVER_DAGGER || o.otyp == k.KNIFE || o.t().sub == k.P_SPEAR) || c == k.GEM_CLASS,
+        F_APPLY => c == k.TOOL_CLASS || c == k.WAND_CLASS || c == k.SPBOOK_CLASS || o.is_pick() || o.is_axe() || o.is_pole() || o.otyp == k.BULLWHIP || o.otyp == k.CREAM_PIE || o.otyp == k.EUCALYPTUS_LEAF || o.otyp == k.LUMP_OF_ROYAL_JELLY || o.otyp >= k.LUCKSTONE && o.otyp <= k.FLINT,
+        F_RUB => o.otyp == k.OIL_LAMP || o.otyp == k.MAGIC_LAMP || o.otyp == k.BRASS_LANTERN || o.otyp >= k.LUCKSTONE && o.otyp <= k.FLINT,
+        F_INVOKE => o.art > 0 || o.otyp == k.CRYSTAL_BALL || o.t().unique || o.otyp == k.FAKE_AMULET_OF_YENDOR,
+        F_WRITE => c == k.WEAPON_CLASS || c == k.WAND_CLASS || c == k.GEM_CLASS || c == k.RING_CLASS || o.otyp == k.MAGIC_MARKER || o.otyp == k.TOWEL,
+        F_TIP => o.is_container() || o.otyp == k.HORN_OF_PLENTY || o.otyp == k.BAG_OF_TRICKS,
+        F_CHARGE => c == k.WAND_CLASS || c == k.RING_CLASS && o.t().charged || c == k.TOOL_CLASS && (o.t().charged || o.otyp == k.BRASS_LANTERN || o.otyp == k.OIL_LAMP || o.otyp == k.MAGIC_LAMP),
+        F_UNKNOWN => !o.fully_known(g),
+        F_WEAPON => o.is_weapon(),
+        F_OFFER => o.otyp == k.CORPSE || o.otyp == k.AMULET_OF_YENDOR || o.otyp == k.FAKE_AMULET_OF_YENDOR,
+        _ => true,
+    }
+}
+pub fn Game.wizard(g: Game) -> bool { g.opts.wizard }
+
+// ---- what can be eaten ------------------------------------------------------------------
+
+fn Game.edible(g: Game, o: Obj) -> bool {
+    if o.is_unique() && o.art == 0 { return false }
+    if g.poly() {
+        let m = g.form()
+        if m == k.PM_FIRE_ELEMENTAL && o.flammable() { return true }
+        if f1(m, k.M1_METALLIVORE) && o.is_metal() && (m != k.PM_RUST_MONSTER || o.rusts()) { return true }
+        if m == k.PM_GHOUL { return o.otyp == k.CORPSE && !(f_vegan(o.mnum)) || o.otyp == k.EGG }
+        if m == k.PM_GELATINOUS_CUBE && o.is_organic() && o.cls != k.COIN_CLASS && o.contents.len() == 0 { return true }
+    }
+    o.cls == k.FOOD_CLASS
+}
+fn f_vegan(m: i64) -> bool { let s = mt(m).sym; s == k.S_BLOB || s == k.S_JELLY || s == k.S_FUNGUS || s == k.S_VORTEX || s == k.S_LIGHT || s == k.S_ELEMENTAL && m != k.PM_STALKER || s == k.S_GOLEM && m != k.PM_FLESH_GOLEM && m != k.PM_LEATHER_GOLEM || nonliving(m) && s == k.S_GHOST }
+fn f_vegetarian(m: i64) -> bool { f_vegan(m) || mt(m).sym == k.S_PUDDING && m != k.PM_BLACK_PUDDING }
+pub fn acidic(m: i64) -> bool { f1(m, k.M1_ACID) }
+fn poisonous(m: i64) -> bool { f1(m, k.M1_POIS) }
+fn no_rot(m: i64) -> bool { m == k.PM_LIZARD || m == k.PM_LICHEN || is_rider(m) }
+/// How much food value is left in something.
+pub fn Obj.nutrition(o: Obj) -> i64 {
+    if o.eaten > 0 { return o.eaten }
+    if o.otyp == k.CORPSE { mt(o.mnum).nut } else if o.cls == k.FOOD_CLASS { o.t().nut } else if o.cls == k.COIN_CLASS { min(o.quan / 100, 2000) } else { max(o.weight() / max(o.quan, 1), 1) }
+}
+/// What in particular might be wrong with a piece of food, or "".
+fn Game.doubts(g: Game, o: Obj) -> str {
+    let it: str = if o.quan == 1 { "it" } else { "they" }
+    let m = o.mnum
+    let body = o.otyp == k.CORPSE
+    let rot = if body && !no_rot(m) { (g.moves - o.age) / 10 + (if o.cursed { 2 } else if o.blessed { - 2 } else { 0 }) } else { 0 }
+    if body && rot > 5 && !g.resists(k.SICK_RES) { return "$it could be tainted" }
+    if (body || o.otyp == k.EGG || o.otyp == k.TIN) && m >= 0 && (touch_petrifies(m) && !g.resists(k.STONE_RES) || m == k.PM_GREEN_SLIME) { return "$it could be something very dangerous" }
+    if o.rotten || body && rot > 3 { return "$it could be rotten" }
+    if body && poisonous(m) && !g.resists(k.POISON_RES) { return "$it might be poisonous" }
+    if o.otyp == k.APPLE && o.cursed && !g.resists(k.SLEEP_RES) { return "$it might have been poisoned" }
+    if body && acidic(m) && !g.resists(k.ACID_RES) { return "$it seems rather acidic" }
+    ""
+}
+
+/// The eat command.
+pub fn Game.eat(mut g: Game) fails { Stop } {
+    if g.timeout(k.STRANGLED) > 0 { g.pline("If you can't breathe air, how can you consume solids?"); return }
+    if g.burden() > 3 { g.pline("You cannot do that while carrying so much stuff."); return }
+    // Food on the floor comes first.
+    if !g.u.swallowed && !g.levitating() && g.u.steed == 0 || g.poly() && f1(g.form(), k.M1_METALLIVORE) {
+        if g.poly() && f1(g.form(), k.M1_METALLIVORE) && g.trap_kind(g.u.x, g.u.y) == k.BEAR_TRAP { if g.yes("There is a bear trap here (${if g.u.trap > 0 { "holding you" } else { "armed" }}); eat it?")? { g.did_move = true; g.del_trap(g.u.x, g.u.y); g.u.trap = 0; g.feed(700); g.pline("You eat the bear trap."); return } }
+        let ids: Vec<i64> = []
+        for j in g.objs_at(g.u.x, g.u.y) { if g.edible(g.lvl.objs[j]) { ids.push(g.lvl.objs[j].id) } }
+        for id in ids {
+            let Some(j) = g.floor_by_id(id) else { continue }
+            let o = g.lvl.objs[j].clone()
+            let c = g.yn("There ${if o.quan == 1 { "is" } else { "are" }} ${g.doname(o)} here; eat ${if o.quan == 1 { "it" } else { "one" }}?", "ynq", 'n')?
+            if c == 'y' { g.eat_this(id, true)?; return }
+            if c == 'q' { return }
+        }
+    }
+    let Some(p) = g.choose("Eat what?", g.letters(F_EAT), false, false)? else { return }
+    let id = g.inv[p.i.to_u64()].id
+    g.eat_this(id, false)?
+}
+fn Game.food(g: Game, id: i64) -> Option<Obj> { if g.inv_by_id(id) is .Some(i) { return .Some(g.inv[i].clone()) }; if g.floor_by_id(id) is .Some(j) { let o = g.lvl.objs[j].clone(); if o.x == g.u.x && o.y == g.u.y { return .Some(move o) } }; .None }
+/// Uses up one of something, carried or on the floor.
+pub fn Game.use_one(mut g: Game, id: i64) {
+    if g.inv_by_id(id) is .Some(i) { g.useup(i) }
+    else if g.floor_by_id(id) is .Some(j) { let (x, y) = (g.lvl.objs[j].x, g.lvl.objs[j].y); let o = g.lvl.objs[j].clone(); g.floor_loss(o, 1, x, y); if g.lvl.objs[j].quan > 1 { g.lvl.objs[j].quan -= 1; g.lvl.objs[j].eaten = 0 } else { let _ = g.lift(j) } }
+}
+/// Splits one off a stack so that it can be partly eaten. Gives its id.
+fn Game.one_piece(mut g: Game, id: i64) -> i64 {
+    if g.inv_by_id(id) is .Some(i) {
+        if g.inv[i].quan == 1 { return id }
+        let w = std.mem.replace(mut g.inv[i], Obj {})
+        let p = g.split(mut w, 1)
+        g.inv[i] = move w
+        p.worn = 0
+        p.eaten = max(p.nutrition(), 1)
+        let pid = p.id
+        if g.inv_full() { g.drop_at(move p, g.u.x, g.u.y) } else { let _ = g.addinv(move p) }
+        return pid
+    }
+    if g.floor_by_id(id) is .Some(j) {
+        if g.lvl.objs[j].quan == 1 { return id }
+        let w = std.mem.replace(mut g.lvl.objs[j], Obj {})
+        let p = g.split(mut w, 1)
+        g.lvl.objs[j] = move w
+        p.eaten = max(p.nutrition(), 1)
+        let pid = p.id
+        g.place(move p, g.u.x, g.u.y)
+        return pid
+    }
+    id
+}
+fn Game.set_eaten(mut g: Game, id: i64, n: i64) { if g.inv_by_id(id) is .Some(i) { g.inv[i].eaten = n } else if g.floor_by_id(id) is .Some(j) { g.lvl.objs[j].eaten = n } }
+fn Game.eat_this(mut g: Game, id0: i64, floor: bool) fails { Stop } {
+    let id = id0
+    let Some(o) = g.food(id) else { return }
+    if !g.edible(o) { g.pline("You cannot eat that!"); return }
+    if o.worn & ~(k.W_WEP | k.W_SWAPWEP | k.W_QUIVER) != 0 { g.pline("You can't eat something you're wearing."); return }
+    // An honest warning about anything the hero could tell by looking and smelling.
+    let doubt = g.doubts(o)
+    if doubt.len() > 0 && g.sniffs() { if !g.yes("${cap(g.tname(o))}: $doubt! Eat ${if o.quan == 1 { "it" } else { "one" }} anyway?")? { return } }
+    g.did_move = true
+    if o.cls != k.FOOD_CLASS { g.eat_odd(id)?; return }
+    if o.otyp == k.TIN { g.open_tin(id)?; return }
+    g.u.conduct[C_FOOD] += 1
+    let resumed = o.eaten > 0
+    let turns: i64 = 1
+    let held_off = false
+    if o.otyp == k.CORPSE {
+        let r = g.start_corpse(id)?
+        if r == 2 { return }
+        held_off = r == 1
+        turns = 3 + (mt(o.mnum).wt >> 6)
+    } else {
+        if o.t().mat == k.FLESH { g.u.conduct[C_ANIMAL] += 1; if o.otyp != k.EGG { g.ate_meat() } }
+        else if o.otyp == k.PANCAKE || o.otyp == k.FORTUNE_COOKIE || o.otyp == k.CREAM_PIE || o.otyp == k.CANDY_BAR || o.otyp == k.LUMP_OF_ROYAL_JELLY { g.u.conduct[C_ANIMAL] += 1 }
+        turns = o.t().delay
+        let keeps = o.otyp == k.LEMBAS_WAFER || o.otyp == k.CRAM_RATION
+        if o.otyp != k.FORTUNE_COOKIE && (o.cursed || !keeps && g.moves - o.age > (if o.blessed { 50 } else { 30 }) && (o.rotten || g.one(7))) {
+            if g.rotten_food(id) { held_off = true }
+            if g.food(id) is .Some(q) { g.set_eaten(id, max(q.nutrition() / 2, 1)) }
+        } else if resumed { g.pline("You ${if turns <= 1 { "eat" } else { "begin eating" }} ${g.doname(o)}.") }
+        else if !g.first_taste(id, o)? { return }
+    }
+    if held_off || g.food(id) is .None { return }
+    id = g.one_piece(id)
+    let Some(q) = g.food(id) else { return }
+    let whole = if q.otyp == k.CORPSE { mt(q.mnum).nut } else { q.t().nut }
+    let left = q.nutrition()
+    turns = if whole <= 0 { 1 } else { max((turns * left + whole / 2) / whole, 1) }
+    g.set_eaten(id, max(left, 1))
+    g.task = .Some(Task { kind: J_EAT, oid: id, left: turns, total: turns, a: if g.u.hstate == 0 { 1 } else { 0 }, b: if floor { 1 } else { 0 }, verb: "eating" })
+    g.chew()?
+}
+fn Game.sniffs(g: Game) -> bool { !g.helpless() }
+fn Game.ate_meat(mut g: Game) { g.u.conduct[C_MEAT] += 1; if g.is_role(k.PM_MONK) { g.bad("You feel guilty."); g.adjalign(- 1) } }
+/// One turn of eating.
+pub fn Game.chew(mut g: Game) fails { Stop } {
+    let Some(t0) = g.task else { return }
+    let t = t0.clone()
+    let Some(o) = g.food(t.oid) else { g.task = .None; g.halt(); return }
+    if t.a == 1 && g.u.hunger >= 2000 { g.task = .None; g.choke_on(g.food_word(o), false)?; return }
+    if t.b != 2 && g.u.hunger >= 1500 && t.left > 1 && t.a == 0 {
+        g.pline("You're having a hard time getting all of it down.")
+        if !g.yes("Continue eating?")? { g.task = .None; g.halt(); return }
+        t.b = 2
+        t.a = 1
+    }
+    let piece = max(o.eaten / t.left, 0)
+    let last = t.left <= 1
+    g.feed(if last { o.eaten } else { piece })
+    if !last { g.set_eaten(t.oid, max(o.eaten - piece, 1)); t.left -= 1; g.task = .Some(move t); return }
+    g.task = .None
+    if t.total > 1 { g.say(.Dim, "You finish eating ${g.the_food(o)}.") }
+    g.use_one(t.oid)
+    if o.otyp == k.CORPSE { g.after_corpse(o.mnum)? } else { g.after_food(o)? }
+}
+fn Game.the_food(g: Game, o: Obj) -> str { let c = o.clone(); c.quan = 1; c.eaten = 0; g.tname(c) }
+fn Game.food_word(g: Game, o: Obj) -> str { let c = o.clone(); c.quan = 1; c.eaten = 0; g.xname(c) }
+/// Food goes down.
+pub fn Game.feed(mut g: Game, n: i64) { g.u.hunger += n; g.hunger_state(false) }
+fn Game.choke_on(mut g: Game, what: str, tight: bool) fails { Stop } {
+    if g.u.hstate != 0 { if !tight { return } } else if g.is_role(k.PM_KNIGHT) && g.u.align > 0 { g.adjalign(- 1); g.pline("You feel like a glutton!") }
+    g.exercise(k.A_CON, false)
+    if g.prop(k.MAGICAL_BREATHING) || g.prop(k.HUNGER) || g.timeout(k.STRANGLED) == 0 && g.one(20) {
+        if tight { g.pline("You choke, but recover your composure."); return }
+        g.bad("You stuff yourself and then vomit voluminously.")
+        g.u.hunger -= if g.prop(k.HUNGER) { g.u.hunger - 60 } else { 1000 }
+        g.vomit()
+        g.hunger_state(false)
+    } else { g.alert("You choke over your $what."); g.pline("You die..."); g.die(CHOKING, what)? }
+}
+/// Spoiled food. True if the hero is in no state to go on eating.
+fn Game.rotten_food(mut g: Game, id: i64) -> bool {
+    g.bad("Blecch! Rotten food!")
+    if g.inv_by_id(id) is .Some(i) { g.inv[i].rotten = true } else if g.floor_by_id(id) is .Some(j) { g.lvl.objs[j].rotten = true }
+    if g.one(4) { if g.hallu() { g.pline("You feel rather trippy.") } else { g.pline("You feel rather light headed.") }; let n = g.d(2, 4); g.confuse(g.timeout(k.CONFUSION) + n, false) }
+    else if g.one(4) && !g.blind() { g.bad("Everything suddenly goes dark."); let n = g.d(2, 10); g.make_blind(n, true) }
+    else if g.one(3) {
+        g.bad("The world spins and you ${if g.levitating() { "drift off" } else { "slap against the floor" }}.")
+        let n = g.rnd(10)
+        g.make_deaf(n)
+        g.helpless_for(n, "unconscious from rotten food", "You are conscious again.")
+        return true
+    }
+    false
+}
+fn Game.cannibal(mut g: Game, m: i64) -> bool {
+    if g.is_role(k.PM_CAVE_DWELLER) || g.is_race(k.PM_ORC) { return false }
+    let own = f2(m, g.race().self_mask) && mt(m).sym != k.S_ZOMBIE && mt(m).sym != k.S_MUMMY || m == g.race().mnum || g.u.lycan >= 0 && (m == g.u.lycan || m == were_partner(g.u.lycan)) || g.poly() && m == g.form()
+    if !own { return false }
+    g.bad("You cannibal! You will regret this!")
+    g.grant(k.AGGRAVATE_MONSTER, FROM_OUTSIDE)
+    let n = g.rn1(4, 2)
+    g.change_luck(- n)
+    true
+}
+/// The first bite of a corpse. 0 go on, 1 stop here, 2 it's gone.
+fn Game.start_corpse(mut g: Game, id: i64) -> i64 fails { Stop } {
+    let Some(o) = g.food(id) else { return 2 }
+    let m = o.mnum
+    let stone = touch_petrifies(m) && !g.resists(k.STONE_RES)
+    let slime = m == k.PM_GREEN_SLIME && g.timeout(k.SLIMED) == 0 && !g.prop(k.UNCHANGING)
+    if !f_vegan(m) { g.u.conduct[C_ANIMAL] += 1 }
+    if !f_vegetarian(m) { g.ate_meat() }
+    let rot: i64 = 0
+    if !no_rot(m) { rot = (g.moves - o.age) / (10 + g.rn2(20)) + (if o.cursed { 2 } else if o.blessed { - 2 } else { 0 }) + (if o.tkind == 5 { 5 } else { 0 }) }
+    if !stone && !slime && m != k.PM_ACID_BLOB && rot > 5 {
+        g.bad("Ulch - that ${if mt(m).sym == k.S_FUNGUS { "fungoid vegetation" } else if f_vegetarian(m) { "protoplasm" } else { "meat" }} was tainted!")
+        if g.resists(k.SICK_RES) { g.pline("It doesn't seem at all sickening, though...") }
+        else { let n = g.rn1(10, 10); let was = g.timeout(k.SICK); if was > 0 && n > was { n = max(was - 1, 1) }; g.make_sick(n, "a rotted ${mname(m)} corpse", true); g.say(.Dim, "(It must have died too long ago to be safe to eat.)") }
+        g.use_one(id)
+        return 2
+    }
+    let ill = false
+    if acidic(m) && !g.resists(k.ACID_RES) { ill = true; g.bad("You have a very bad case of stomach acid."); let d = g.rnd(15); g.losehp(d, "an acidic corpse")? }
+    else if poisonous(m) && g.rn2(5) != 0 {
+        ill = true
+        g.bad("Ecch - that must have been poisonous!")
+        if g.resists(k.POISON_RES) { g.pline("You seem unaffected by the poison.") } else { let (a, b) = (g.rnd(4), g.rnd(15)); g.lose_attr(k.A_STR, a, "a poisonous corpse")?; g.losehp(b, "a poisonous corpse")? }
+    } else if (rot > 5 || rot > 3 && g.rn2(5) != 0) && !g.resists(k.SICK_RES) { ill = true; g.bad("You feel ${if g.timeout(k.SICK) > 0 { "very " } else { "" }}sick."); let d = g.rnd(8); g.losehp(d, "a cadaver")? }
+    if !ill && !no_rot(m) && (o.rotten || g.one(7)) {
+        if g.rotten_food(id) { if g.food(id) is .Some(q) { g.set_eaten(id, max(q.nutrition() / 3, 1)) }; return 1 }
+        if mt(m).nut == 0 { g.pline("The corpse rots away completely."); g.use_one(id); return 2 }
+        if g.food(id) is .Some(q) { g.set_eaten(id, max(q.nutrition() / 4, 1)) }
+    } else if (m == k.PM_COCKATRICE || m == k.PM_CHICKATRICE) && (g.resists(k.STONE_RES) || g.hallu()) { g.pline("This tastes just like chicken!") }
+    else if !ill {
+        let f = g.body().f1
+        let meat = has(f, k.M1_CARNIVORE)
+        let veg = has(f, k.M1_HERBIVORE)
+        let yum = if f_vegan(m) { veg && !meat } else { meat && !veg }
+        let ok = (if f_vegetarian(m) { veg } else { meat }) && g.rn2(10) != 0 && (rot < 1 || g.one(rot + 1))
+        let w: str = if ok { match if f_vegetarian(m) { 0 } else { g.rn2(5) } { 0 => "okay", 1 => "stringy", 2 => "gamey", 3 => "fatty", _ => "tough" } } else { "terrible" }
+        let n: str = if unique(m) { monster_of(m) } else { "This ${mname(m)}" }
+        g.pline("${cap(n)} corpse ${if ok && w != "okay" { "is" } else { "tastes" }} ${if g.hallu() { if yum { "gnarly" } else if ok { "copacetic" } else { "grody" } } else if yum { "delicious" } else { w }}${if yum || !ok { "!" } else { "." }}")
+    }
+    g.before_corpse(m)?
+    if g.food(id) is .None { 2 } else { 0 }
+}
+/// What a corpse does as the eating starts.
+fn Game.before_corpse(mut g: Game, m: i64) fails { Stop } {
+    let _ = g.cannibal(m)
+    if touch_petrifies(m) && !g.resists(k.STONE_RES) { if g.poly() && is_golem(g.form()) { g.become(k.PM_STONE_GOLEM, false)? } else { g.alert("You turn to stone."); g.die(STONING, "tasting ${mname(m)} meat")? }; return }
+    if m == k.PM_LITTLE_DOG || m == k.PM_DOG || m == k.PM_LARGE_DOG || m == k.PM_KITTEN || m == k.PM_HOUSECAT || m == k.PM_LARGE_CAT {
+        if !(g.is_role(k.PM_CAVE_DWELLER) || g.is_race(k.PM_ORC)) { g.bad("You feel that eating the ${mname(m)} was a bad idea."); g.grant(k.AGGRAVATE_MONSTER, FROM_OUTSIDE) }
+    } else if is_rider(m) { g.alert("Eating that is instantly fatal."); g.u.hp = 0; g.die(DIED, "!unwisely ate the body of ${mname(m)}")? }
+    else if m == k.PM_GREEN_SLIME { if g.timeout(k.SLIMED) == 0 && !g.prop(k.UNCHANGING) && g.form() != k.PM_GREEN_SLIME { g.bad("You don't feel very well."); g.make_slimed(10, "") } }
+    if (m == k.PM_LIZARD || acidic(m)) && g.timeout(k.STONED) > 0 { g.make_stoned(0, "You feel limber!", "") }
+}
+/// Property a corpse might grant: -1 is strength, 0 nothing.
+fn Game.corpse_gift(mut g: Game, m: i64) -> i64 {
+    let n: i64 = 0
+    let r: i64 = 0
+    let giant = f2(m, k.M2_GIANT)
+    if giant { n = 1; r = - 1 }
+    let c = mt(m).conv
+    for p in [k.FIRE_RES, k.COLD_RES, k.SLEEP_RES, k.DISINT_RES, k.SHOCK_RES, k.POISON_RES, k.ACID_RES, k.STONE_RES] { if has(c, 1 << (p - 1)) { n += 1; if g.one(n) { r = p } } }
+    if f1(m, k.M1_TPORT) { n += 1; if g.one(n) { r = k.TELEPORT } }
+    if f1(m, k.M1_TPORT_CNTRL) { n += 1; if g.one(n) { r = k.TELEPORT_CONTROL } }
+    if m == k.PM_FLOATING_EYE || m == k.PM_MIND_FLAYER || m == k.PM_MASTER_MIND_FLAYER { n += 1; if g.one(n) { r = k.TELEPAT } }
+    if giant && n == 1 && g.one(2) { r = 0 }
+    r
+}
+fn Game.gain_power(mut g: Game, p: i64, m: i64) {
+    if p == k.ACID_RES || p == k.STONE_RES {
+        if !g.resists(p) { g.good("You feel ${if p == k.ACID_RES { "less concerned about being harmed by acid" } else { "less concerned about becoming petrified" }}.") }
+        let n = g.d(3, 6)
+        g.add_timeout(p, n)
+        return
+    }
+    let chance: i64 = if p == k.POISON_RES { if (m == k.PM_KILLER_BEE || m == k.PM_SCORPION) && g.one(4) { 1 } else { 15 } } else if p == k.TELEPORT { 10 } else if p == k.TELEPORT_CONTROL { 12 } else if p == k.TELEPAT { 1 } else { 15 }
+    if mt(m).lvl <= g.rn2(chance) || has(g.u.intr[p.to_u64()], FROM_OUTSIDE) { return }
+    g.good(match p {
+        k.FIRE_RES => if g.hallu() { "You be chillin'." } else { "You feel a momentary chill." },
+        k.SLEEP_RES => "You feel wide awake.", k.COLD_RES => "You feel full of hot air.",
+        k.DISINT_RES => if g.hallu() { "You feel totally together, man." } else { "You feel very firm." },
+        k.SHOCK_RES => if g.hallu() { "You feel grounded in reality." } else { "Your health currently feels amplified!" },
+        k.POISON_RES => if g.prop(p) { "You feel especially healthy." } else { "You feel healthy." },
+        k.TELEPORT => if g.hallu() { "You feel diffuse." } else { "You feel very jumpy." },
+        k.TELEPORT_CONTROL => if g.hallu() { "You feel centered in your personal space." } else { "You feel in control of yourself." },
+        _ => if g.hallu() { "You feel in touch with the cosmos." } else { "You feel a strange mental acuity." },
+    })
+    g.grant(p, FROM_OUTSIDE)
+    g.vision_stale = true
+}
+/// What a corpse does once it is down.
+fn Game.after_corpse(mut g: Game, m: i64) fails { Stop } {
+    let more = false
+    match m {
+        k.PM_WRAITH => g.gain_level(false),
+        k.PM_HUMAN_WERERAT => g.catch_lycanthropy(k.PM_WERERAT),
+        k.PM_HUMAN_WEREJACKAL => g.catch_lycanthropy(k.PM_WEREJACKAL),
+        k.PM_HUMAN_WEREWOLF => g.catch_lycanthropy(k.PM_WEREWOLF),
+        k.PM_NURSE => { if g.poly() { g.u.mh = g.u.mhmax } else { g.u.hp = g.u.hpmax }; g.make_blind(g.u.creamed, false); g.good("You feel much better."); more = true }
+        k.PM_STALKER => {
+            if !g.invisible() { let n = g.rn1(100, 50); g.set_timeout(k.INVIS, n); if !g.blind() { g.pline(if g.sees_invis() { "Suddenly you can see right through yourself." } else { "Suddenly you cannot see yourself." }) } }
+            else { if !g.innate(k.INVIS) { g.good("You feel hidden!") }; g.grant(k.INVIS, FROM_OUTSIDE); g.grant(k.SEE_INVIS, FROM_OUTSIDE) }
+            g.stun(g.timeout(k.STUNNED) + 60, false)
+            g.vision_stale = true
+        }
+        k.PM_YELLOW_LIGHT => g.stun(g.timeout(k.STUNNED) + 60, false),
+        k.PM_GIANT_BAT => g.stun(g.timeout(k.STUNNED) + 60, false),
+        k.PM_BAT => g.stun(g.timeout(k.STUNNED) + 30, false),
+        k.PM_GIANT_MIMIC => g.mimic_gold(50),
+        k.PM_LARGE_MIMIC => g.mimic_gold(40),
+        k.PM_SMALL_MIMIC => g.mimic_gold(20),
+        k.PM_QUANTUM_MECHANIC => { g.pline("Your velocity suddenly seems very uncertain!"); if g.innate(k.FAST) { g.revoke(k.FAST, INTRINSIC); g.bad("You seem slower.") } else { g.grant(k.FAST, FROM_OUTSIDE); g.good("You seem faster.") } }
+        k.PM_LIZARD => { if g.timeout(k.STUNNED) > 2 { g.stun(2, false) }; if g.timeout(k.CONFUSION) > 2 { g.confuse(2, false) }; more = true }
+        k.PM_CHAMELEON => g.odd_change("You feel a change coming over you.")?,
+        k.PM_DOPPELGANGER => g.odd_change("You feel a change coming over you.")?,
+        k.PM_SANDESTIN => g.odd_change("You feel a change coming over you.")?,
+        k.PM_GENETIC_ENGINEER => g.odd_change("You undergo a freakish metamorphosis.")?,
+        k.PM_DISPLACER_BEAST => { let n = g.d(6, 6); if !g.prop(k.DISPLACED) { g.pline("Your outline shimmers and shifts.") }; g.add_timeout(k.DISPLACED, n) }
+        k.PM_DISENCHANTER => g.lose_intrinsic(),
+        k.PM_MIND_FLAYER => more = g.brain_food(),
+        k.PM_MASTER_MIND_FLAYER => more = g.brain_food(),
+        _ => more = true,
+    }
+    if more {
+        if attack_of(m, - 1, k.AD_STUN) is .Some(_) || attack_of(m, - 1, k.AD_HALU) is .Some(_) || m == k.PM_VIOLET_FUNGUS { g.pline("Oh wow! Great stuff!"); g.hallucinate(g.timeout(k.HALLUC) + 200, false) }
+        if has_attack(m, k.AT_MAGC) || m == k.PM_NEWT {
+            if g.rn2(3) != 0 || 3 * g.u.en <= 2 * g.u.enmax { let was = g.u.en; g.u.en += g.rnd(3); if g.u.en > g.u.enmax { if g.rn2(3) == 0 { g.u.enmax += 1 }; g.u.en = g.u.enmax }; if g.u.en != was { g.good("You feel a mild buzz.") } }
+        }
+        let p = g.corpse_gift(m)
+        if p == - 1 { g.gain_strength(0, 0, true) } else if p > 0 { g.gain_power(p, m) }
+    }
+}
+fn Game.odd_change(mut g: Game, t: str) fails { Stop } { if g.prop(k.UNCHANGING) { g.pline("You feel momentarily different.") } else { g.pline(t); g.polyself(- 1)? } }
+fn Game.brain_food(mut g: Game) -> bool { if g.u.attr[k.A_INT.to_u64()] < g.race().max[k.A_INT.to_u64()] { if g.one(2) { g.good("Yum! That was real brain food!"); let _ = g.adjattr(k.A_INT, 1, false); return false } } else { g.pline("For some reason, that tasted bland.") }; true }
+fn Game.mimic_gold(mut g: Game, n: i64) { if g.prop(k.UNCHANGING) || g.body().sym == k.S_MIMIC { return }; g.pline("You can't resist the temptation to mimic a pile of gold."); g.helpless_for(n, "pretending to be a pile of gold", "You now prefer mimicking ${an(g.race().name)} again.") }
+/// The bite, or the meal, that turns one into a beast.
+pub fn Game.catch_lycanthropy(mut g: Game, m: i64) { if g.u.lycan < 0 && !g.prop(k.UNCHANGING) { g.bad("You feel feverish.") }; g.u.lycan = m }
+pub fn Game.cure_lycanthropy(mut g: Game, purify: bool) fails { Stop } {
+    if g.u.lycan < 0 { return }
+    if purify { g.good("You feel purified.") }
+    let was = g.poly() && g.form() == g.u.lycan
+    g.u.lycan = - 1
+    if was { g.rehumanize()? }
+}
+/// Strength from potions, spinach and giants. `sign` is the blessing.
+pub fn Game.gain_strength(mut g: Game, sign: i64, n0: i64, quiet: bool) {
+    let n = n0
+    let s = g.u.attr[k.A_STR.to_u64()]
+    if n == 0 { n = if s < 18 { if g.rn2(4) != 0 { 1 } else { g.rnd(6) } } else if s < 103 { g.rnd(10) } else { 1 } }
+    let _ = g.adjattr(k.A_STR, if sign < 0 { - n } else { n }, quiet)
+}
+/// The taste of ordinary food. False if there's nothing left to eat.
+fn Game.first_taste(mut g: Game, id: i64, o: Obj) -> bool fails { Stop } {
+    let orc = g.is_race(k.PM_ORC) && !g.poly() || g.poly() && f2(g.form(), k.M2_ORC)
+    let elf = g.is_race(k.PM_ELF) && !g.poly() || g.poly() && f2(g.form(), k.M2_ELF)
+    match o.otyp {
+        k.EGG => {
+            if o.mnum == k.PM_PYROLISK { g.use_one(id); let d = g.d(3, 6); g.explode(g.u.x, g.u.y, - 1, d, "an exploding egg", false)?; return false }
+            if !o.is_fresh_egg(g.moves) { g.bad("Ugh. Rotten egg."); let n = g.d(10, 4); g.make_vomiting(g.timeout(k.VOMITING) + n, true) } else { g.tastes(o) }
+        }
+        k.FOOD_RATION => if g.u.hunger <= 200 { g.good("This food really hits the spot!") } else if g.u.hunger < 700 { g.good("This satiates your stomach!") },
+        k.TRIPE_RATION => if g.poly() && has(g.body().f1, k.M1_CARNIVORE) && !humanoid(g.form()) { g.pline("This tripe ration is surprisingly good!") } else if orc { g.pline("Mmm, tripe... not bad!") } else { g.pline("Yak - dog food!"); g.more_exp(1, 0); if g.one(2) && !g.is_role(k.PM_CAVE_DWELLER) { let n = g.rn1(2, 14); g.make_vomiting(n, false) } },
+        k.LEMBAS_WAFER => if orc { g.pline("!#?&* elf kibble!") } else if elf { g.pline("A little goes a long way.") } else { g.tastes(o) },
+        k.CLOVE_OF_GARLIC => if undead(g.form()) && g.poly() { let n = g.rn1(1, 5); g.make_vomiting(n, false) } else { for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 && (undead(g.lvl.mons[i].num) || is_vampire(g.lvl.mons[i].num)) && dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) < 100 { g.monflee(i, 0, false, false) } }; g.tastes(o) },
+        k.SLIME_MOLD => if !o.cursed { g.good("My, this is a yummy ${g.one_of(o)}!") } else { g.tastes(o) },
+        k.APPLE => if !(o.cursed && !g.resists(k.SLEEP_RES)) { g.pline("Core dumped.") },
+        k.PEAR => g.pline("Core dumped."),
+        _ => g.tastes(o),
+    }
+    true
+}
+fn Obj.is_fresh_egg(o: Obj, now: i64) -> bool { now - o.age <= 200 }
+fn Game.tastes(mut g: Game, o: Obj) { g.pline("This ${g.one_of(o)} is ${if o.cursed { "terrible!" } else if o.otyp == k.CRAM_RATION || o.otyp == k.K_RATION || o.otyp == k.C_RATION { "bland." } else if g.hallu() { "gnarly!" } else { "delicious!" }}") }
+/// What ordinary food does once eaten.
+fn Game.after_food(mut g: Game, o: Obj) fails { Stop } {
+    match o.otyp {
+        k.SPRIG_OF_WOLFSBANE => g.cure_lycanthropy(true)?,
+        k.CARROT => g.make_blind(g.u.creamed, false),
+        k.FORTUNE_COOKIE => { g.pline("This cookie has a scrap of paper inside."); if g.blind() { g.pline("What a pity that you cannot read it!") } else { g.u.conduct[C_READ] += 1; let t = g.rumor(if o.blessed { 1 } else if o.cursed { - 1 } else { 0 }); g.pline("It reads:"); g.verb(t) } }
+        k.LUMP_OF_ROYAL_JELLY => {
+            g.gain_strength(if o.cursed { - 1 } else { 1 }, 1, true)
+            let n = g.rnd(20)
+            if o.cursed { g.losehp(n, "a rotten lump of royal jelly")? } else { let more: i64 = if g.one(17) { 1 } else { 0 }; g.heal(n, more); g.heal_legs() }
+        }
+        k.EGG => if o.mnum >= 0 && touch_petrifies(o.mnum) && !g.resists(k.STONE_RES) && g.timeout(k.STONED) == 0 { g.make_stoned(5, "", "${mname(o.mnum)} egg") },
+        k.EUCALYPTUS_LEAF => if !o.cursed { if g.timeout(k.SICK) > 0 { g.make_sick(0, "", true); g.good("You feel better.") }; g.make_vomiting(0, false) },
+        k.APPLE => if o.cursed && !g.resists(k.SLEEP_RES) { g.hear("sinister laughter as you fall asleep..."); let n = g.rn1(11, 20); g.fall_asleep(n, true) },
+        _ => (),
+    }
+}
+pub fn Game.heal_legs(mut g: Game) { if g.prop(k.WOUNDED_LEGS) { g.good("Your legs feel somewhat better."); g.set_timeout(k.WOUNDED_LEGS, 0); g.revoke(k.WOUNDED_LEGS, INTRINSIC); g.u.atemp[k.A_DEX.to_u64()] = 0 } }
+/// A true (1), false (-1) or either kind (0) of rumor.
+pub fn Game.rumor(mut g: Game, truth: i64) -> str { let good = truth > 0 || truth == 0 && g.one(2); if good { g.exercise(k.A_WIS, true); random_line(mut g, data.RUMORS_TRUE) } else { g.exercise(k.A_WIS, false); random_line(mut g, data.RUMORS_FALSE) } }
+
+// ---- tins -------------------------------------------------------------------------------
+
+fn tin_word(v: i64) -> (str, i64, bool) {
+    match v { 0 => ("rotten", - 50, false), 1 => ("homemade", 50, false), 2 => ("soup made from", 20, false), 3 => ("french fried", 40, true), 4 => ("pickled", 40, false), 5 => ("boiled", 50, false), 6 => ("smoked", 50, false), 7 => ("dried", 55, false), 8 => ("deep fried", 60, true), 9 => ("szechuan", 70, false), 10 => ("broiled", 80, false), 11 => ("stir fried", 80, true), 12 => ("sauteed", 95, false), 13 => ("candied", 100, false), _ => ("pureed", 500, false) }
+}
+fn Game.open_tin(mut g: Game, id: i64) fails { Stop } {
+    let Some(o) = g.food(id) else { return }
+    let n: i64 = 0
+    if g.poly() && f1(g.form(), k.M1_METALLIVORE) { g.pline("You bite right into the metal tin...") }
+    else if g.poly() && nohands(g.form()) { g.pline("You cannot handle the tin properly to open it."); return }
+    else {
+        let w = g.worn_type(k.W_WEP)
+        let blessed = if g.worn_i(k.W_WEP) is .Some(i) { g.inv[i].blessed } else { false }
+        if o.blessed { n = if w == k.TIN_OPENER && blessed { 0 } else { g.rn2(2) }; g.pline(if n == 0 { "The tin opens like magic!" } else { "The tin seems easy to open." }) }
+        else if w == k.TIN_OPENER { g.pline("You easily open the tin."); n = g.rn2(if blessed { 1 } else { 2 }) }
+        else if w == k.DAGGER || w == k.SILVER_DAGGER || w == k.ELVEN_DAGGER || w == k.ORCISH_DAGGER || w == k.ATHAME || w == k.KNIFE || w == k.STILETTO || w == k.CRYSKNIFE { n = 3; g.pline("Using your ${oname(w)} you try to open the tin.") }
+        else if w == k.PICK_AXE || w == k.AXE { n = 6; g.pline("Using your ${oname(w)} you try to open the tin.") }
+        else {
+            g.pline("It is not so easy to open this tin.")
+            if g.timeout(k.GLIB) > 0 { g.pline("The tin slips from your fingers."); if g.inv_by_id(id) is .Some(i) { let t = g.take_some(i, 1); g.drop_at(move t, g.u.x, g.u.y) }; return }
+            n = g.rn1(1 + 500 / (g.acurr(k.A_DEX) + g.str25()), 10)
+        }
+    }
+    if n == 0 { g.eat_tin(id)?; return }
+    g.task = .Some(Task { kind: J_TIN, oid: id, left: n, total: n, verb: "opening the tin" })
+}
+pub fn Game.tin_turn(mut g: Game) fails { Stop } {
+    let Some(t0) = g.task else { return }
+    let t = t0.clone()
+    if g.food(t.oid) is .None { g.task = .None; return }
+    if t.total - t.left >= 50 { g.pline("You give up your attempt to open the tin."); g.task = .None; return }
+    t.left -= 1
+    if t.left > 0 { g.task = .Some(move t); return }
+    g.task = .None
+    g.pline("You succeed in opening the tin.")
+    g.eat_tin(t.oid)?
+}
+fn Game.eat_tin(mut g: Game, id: i64) fails { Stop } {
+    let Some(o) = g.food(id) else { return }
+    if o.trapped || o.cursed && o.use_n != 1 && g.one(8) { g.use_one(id); g.booby("tin")?; return }
+    if o.spe == 1 {
+        if o.cursed { g.pline("It contains some decaying green substance.") } else { g.pline("It contains spinach."); g.learn_tin(id) }
+        if !g.yes("Eat it?")? { g.pline("You discard the open tin."); g.use_one(id); return }
+        g.u.conduct[C_FOOD] += 1
+        if !o.cursed { g.good("This makes you feel like ${if g.hallu() { "Swee'pea" } else if g.u.female { "Olive Oyl" } else { "Popeye" }}!") }
+        g.gain_strength(if o.cursed { - 1 } else { 1 }, 0, false)
+        g.use_one(id)
+        let n = if o.blessed { 600 } else if !o.cursed { 400 + g.rnd(200) } else { 200 + g.rnd(400) }
+        g.feed(n)
+        return
+    }
+    if o.mnum < 0 { g.pline("It turns out to be empty."); g.use_one(id); return }
+    let m = o.mnum
+    let v = if o.use_n > 0 { o.use_n } else { 1 + g.rnd(14) }
+    if o.cursed && v != 1 && g.one(2) || o.rotten { v = 0 }
+    if v == 1 && !o.blessed && !no_rot(m) && g.one(7) { v = 0 }
+    g.pline("It smells like ${if (m == k.PM_COCKATRICE || m == k.PM_CHICKATRICE) && (g.resists(k.STONE_RES) || g.hallu()) { "chicken" } else if unique(m) { monster_of(m) } else { plural(mname(m)) }}.")
+    if !g.yes("Eat it?")? { g.pline("You discard the open tin."); g.use_one(id); return }
+    let (w, nut, greasy) = tin_word(v)
+    g.pline("You consume $w ${mname(m)}.")
+    g.u.conduct[C_FOOD] += 1
+    if !f_vegan(m) { g.u.conduct[C_ANIMAL] += 1 }
+    if !f_vegetarian(m) { g.ate_meat() }
+    g.use_one(id)
+    g.before_corpse(m)?
+    g.after_corpse(m)?
+    if nut < 0 { let n = g.rn1(15, 10); g.make_vomiting(n, false) } else { g.feed(if v == 1 { min(nut, mt(m).nut) } else { nut }) }
+    if greasy { let n = g.rn1(11, 5); g.add_timeout(k.GLIB, n); g.pline("Eating $w food made your fingers very slippery.") }
+}
+fn Game.learn_tin(mut g: Game, id: i64) { if g.inv_by_id(id) is .Some(i) { g.inv[i].known = true; g.inv[i].dknown = true } }
+
+// ---- things that aren't food ------------------------------------------------------------
+
+fn Game.eat_odd(mut g: Game, id: i64) fails { Stop } {
+    let Some(o) = g.food(id) else { return }
+    if o.otyp == k.RIN_SLOW_DIGESTION { g.pline("This ring is indigestible!"); let _ = g.rotten_food(id); return }
+    if g.form() == k.PM_RUST_MONSTER && o.proof { g.pline("Ulch - that ${g.xname(o)} was rustproofed!"); if g.inv_by_id(id) is .Some(i) { g.inv[i].proof = false; g.inv[i].rknown = true }; let n = g.rn2(10); g.stun(g.timeout(k.STUNNED) + n, true); return }
+    g.u.conduct[C_FOOD] += 1
+    let mat = o.t().mat
+    if mat == k.LEATHER || mat == k.BONE || mat == k.DRAGON_HIDE || mat == k.WAX { g.u.conduct[C_ANIMAL] += 1; if mat != k.WAX { g.ate_meat() } }
+    if o.cursed && g.rotten_food(id) { return }
+    g.pline("You eat ${g.tname(o)}.")
+    g.feed(o.nutrition())
+    if mat == k.PAPER { g.pline(if o.otyp == k.SCR_SCARE_MONSTER { "Yuck!" } else if g.odesc(o.otyp) == "YUM YUM" { "Yum!" } else { "Needs salt..." }) }
+    if o.cls == k.COIN_CLASS { if g.inv_by_id(id) is .Some(i) { g.useup_all(i) } else if g.floor_by_id(id) is .Some(j) { let _ = g.lift(j) }; return }
+    if o.cls == k.POTION_CLASS { let c = o.clone(); g.potion_effect(c)? } else if o.cls == k.RING_CLASS || o.cls == k.AMULET_CLASS { g.use_one(id); g.eat_jewel(o)?; g.update_worn(); g.after_change()?; return }
+    if o.otyp == k.TRIDENT && !o.cursed { g.good("That was pure chewing satisfaction!"); g.exercise(k.A_WIS, true) }
+    if o.otyp == k.FLINT && !o.cursed { g.good("Yabba-dabba delicious!"); g.exercise(k.A_CON, true) }
+    g.use_one(id)
+    g.after_change()?
+}
+fn Game.eat_jewel(mut g: Game, o: Obj) fails { Stop } {
+    if g.rn2(if o.cls == k.RING_CLASS { 3 } else { 5 }) != 0 { return }
+    let p = o.t().prop
+    let t = "Magic spreads through your body as you digest the ${if o.cls == k.RING_CLASS { "ring" } else { "amulet" }}."
+    match o.otyp {
+        k.RIN_ADORNMENT => { g.good(t); let _ = g.adjattr(k.A_CHA, o.spe, true) }
+        k.RIN_GAIN_STRENGTH => { g.good(t); let _ = g.adjattr(k.A_STR, o.spe, true) }
+        k.RIN_GAIN_CONSTITUTION => { g.good(t); let _ = g.adjattr(k.A_CON, o.spe, true) }
+        k.RIN_INCREASE_ACCURACY => { g.good(t); g.u.hitinc = clamp(g.u.hitinc + o.spe, - 20, 20) }
+        k.RIN_INCREASE_DAMAGE => { g.good(t); g.u.daminc = clamp(g.u.daminc + o.spe, - 20, 20) }
+        k.RIN_PROTECTION => { g.good(t); g.grant(k.PROTECTION, FROM_OUTSIDE); g.u.blessed = clamp(g.u.blessed + o.spe, 0, 20) }
+        k.AMULET_OF_GUARDING => { g.good(t); g.grant(k.PROTECTION, FROM_OUTSIDE); g.u.blessed = clamp(g.u.blessed + 2, 0, 20) }
+        k.RIN_FREE_ACTION => { g.good(t); g.grant(k.SLEEP_RES, FROM_OUTSIDE) }
+        k.RIN_LEVITATION => { g.good(t); let n = g.d(10, 20); g.add_timeout(k.LEVITATION, n); g.pline("You float up into the air!") }
+        k.AMULET_OF_CHANGE => { g.good(t); g.learn(o.otyp); g.u.female = !g.u.female; g.pline("You are suddenly very ${if g.u.female { "feminine" } else { "masculine" }}!") }
+        k.AMULET_OF_UNCHANGING => if g.poly() { g.good(t); g.learn(o.otyp); g.rehumanize()? },
+        k.AMULET_OF_STRANGULATION => g.choke_on("amulet of strangulation", true)?,
+        k.AMULET_OF_RESTFUL_SLEEP => { g.good(t); g.grant(k.SLEEPY, FROM_OUTSIDE); if g.timeout(k.SLEEPY) == 0 { let n = g.rnd(100); g.set_timeout(k.SLEEPY, n) } }
+        k.RIN_SUSTAIN_ABILITY => (), k.AMULET_OF_LIFE_SAVING => (), k.AMULET_OF_FLYING => (), k.AMULET_OF_REFLECTION => (),
+        _ => if p > 0 { if !has(g.u.intr[p.to_u64()], FROM_OUTSIDE) { g.good(t) }; g.grant(p, FROM_OUTSIDE); g.vision_stale = true },
+    }
+}
+
+// ---- hunger -----------------------------------------------------------------------------
+
+/// One turn's worth of appetite.
+pub fn Game.get_hungry(mut g: Game) fails { Stop } {
+    if g.u.invulnerable { return }
+    let b = g.body()
+    let slow = g.prop(k.SLOW_DIGESTION)
+    if (!(g.u.helpless > 0 && (g.u.asleep || g.u.helpwhy.starts_with("faint"))) || g.one(10)) && b.f1 & (k.M1_CARNIVORE | k.M1_HERBIVORE | k.M1_METALLIVORE) != 0 && !slow { g.u.hunger -= 1 }
+    let t = g.rn2(20)
+    if t % 2 == 1 {
+        if g.innate(k.REGENERATION) || g.worn_type(k.W_RINGL) == k.RIN_REGENERATION || g.worn_type(k.W_RINGR) == k.RIN_REGENERATION { g.u.hunger -= 1 }
+        if g.burden() > 1 { g.u.hunger -= 1 }
+    } else {
+        if g.prop(k.HUNGER) { g.u.hunger -= 1 }
+        if g.innate(k.CONFLICT) || g.worn_type(k.W_RINGL) == k.RIN_CONFLICT || g.worn_type(k.W_RINGR) == k.RIN_CONFLICT { g.u.hunger -= 1 }
+        if t == 4 && g.ring_eats(k.W_RINGL) || t == 12 && g.ring_eats(k.W_RINGR) { g.u.hunger -= 1 }
+        if t == 8 { let a = g.worn_type(k.W_AMUL); if a != 0 && a != k.FAKE_AMULET_OF_YENDOR { g.u.hunger -= 1 } }
+        if t == 16 && g.u.amulet { g.u.hunger -= 1 }
+    }
+    g.hunger_state(true)
+    if g.u.hunger < 1 && g.u.helpless == 0 {
+        let h = sgn(g.u.hunger) * ((g.u.hunger.abs() + 5) / 10)
+        if g.u.hstate <= 3 || g.rn2(max(20 - h, 1)) >= 19 {
+            g.interrupt()
+            g.alert("You faint from lack of food.")
+            let n = 10 - h
+            g.make_deaf(n)
+            g.u.hstate = 4
+            g.helpless_for(n, "fainted from lack of food", "You regain consciousness.")
+            if !g.levitating() { g.self_touch("Falling, you")? }
+        } else if g.u.hunger < - (100 + 10 * g.acurr(k.A_CON)) { g.alert("You die from starvation."); g.u.hp = 0; g.die(STARVING, "!died of starvation")? }
+    }
+}
+fn Game.ring_eats(g: Game, w: i64) -> bool { if g.worn_i(w) is .Some(i) { let o = g.inv[i].clone(); o.otyp != k.MEAT_RING && (o.spe != 0 || !o.t().charged || o.otyp == k.RIN_PROTECTION) } else { false } }
+/// Says so when the hero gets hungrier or fuller.
+pub fn Game.hunger_state(mut g: Game, down: bool) {
+    let h = g.u.hunger
+    let s: i64 = if h > 1000 { 0 } else if h > 150 { 1 } else if h > 50 { 2 } else if h > 0 { 3 } else { 4 }
+    if s == g.u.hstate || s == 4 && g.u.hstate >= 3 { return }
+    if s >= 3 && g.u.hstate < 3 { g.u.atemp[k.A_STR.to_u64()] = - 1 } else if s < 3 && g.u.hstate >= 3 { g.u.atemp[k.A_STR.to_u64()] = 0 }
+    g.u.hstate = s
+    if s == 2 { g.bad(if g.hallu() { if down { "You are getting the munchies." } else { "You now have a lesser case of the munchies." } } else if !down { "You only feel hungry now." } else { "You are beginning to feel hungry." }) }
+    else if s == 3 { let r: str = if g.is_role(k.PM_WIZARD) || g.is_role(k.PM_VALKYRIE) { g.role().name.clone() } else if g.is_race(k.PM_ELF) { "Elf" } else { "" }; g.alert(if down && r.len() > 0 { "$r needs food, badly!" } else if down { "You are beginning to feel weak." } else { "You are still weak." }) }
+    else if s == 0 && !down { g.pline("You are satiated.") }
+    if down && s >= 2 { if g.task is .Some(t) { if t.kind != J_EAT && t.kind != J_TIN { g.interrupt() } } else { g.halt() } }
+}

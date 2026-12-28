@@ -1,0 +1,13 @@
+/// BloodHack for a terminal, on every desktop system Blood builds for.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+Package {
+    name: "term"
+    src: "."
+    entry: "term.main"
+    deps: [
+        Dep { name: "face", source: .Workspace, caps: [] }
+        Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood, caps: [] }
+    ]
+    ffi: Ffi {}
+}

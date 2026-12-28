@@ -1,0 +1,963 @@
+/// The hero's side of a fight: to-hit and damage, artifacts, kills, and things thrown.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+// ---- skills -----------------------------------------------------------------------------
+
+pub fn Game.skill(g: Game, s: i64) -> i64 { if s <= 0 || s.to_u64() >= g.u.skills.len() { 0 } else { g.u.skills[s.to_u64()].level } }
+pub fn weapon_skill(o: Obj) -> i64 { if o.cls != k.WEAPON_CLASS && o.cls != k.TOOL_CLASS && o.cls != k.GEM_CLASS { 0 } else if o.cls == k.TOOL_CLASS && !o.is_weptool() { 0 } else { o.t().sub.abs() } }
+pub fn Game.martial(g: Game) -> bool { g.is_role(k.PM_SAMURAI) || g.is_role(k.PM_MONK) }
+pub fn Game.practice(mut g: Game, s: i64, n: i64) {
+    if s <= 0 || g.skill(s) == 0 { return }
+    let i = s.to_u64()
+    let had = g.can_advance(s)
+    g.u.skills[i].practice += n
+    if !had && g.can_advance(s) { g.good("You feel more confident in your ${if s <= k.P_LAST_WEAPON { "weapon" } else if s <= k.P_LAST_SPELL { "spell casting" } else { "fighting" }} skills.") }
+}
+pub fn practice_needed(l: i64) -> i64 { l * l * 20 }
+pub fn slots_needed(s: i64, l: i64) -> i64 { if s <= k.P_LAST_WEAPON || s == k.P_TWO_WEAPON_COMBAT { l } else { (l + 1) / 2 } }
+pub fn Game.can_advance(g: Game, s: i64) -> bool {
+    let q = g.u.skills[s.to_u64()]
+    q.level > 0 && q.level < q.max && q.practice >= practice_needed(q.level) && g.u.slots >= slots_needed(s, q.level)
+}
+fn Game.skill_hit(g: Game, o: Option<i64>, bare: bool) -> i64 {
+    let r: i64 = 0
+    if bare { let b = max(g.skill(k.P_BARE_HANDED_COMBAT), 1) - 1; r = b * 2 / (if g.martial() { 1 } else { 2 }) + 1 }
+    else if o is .Some(s) {
+        if s == 0 { r = 0 }
+        else if g.u.twoweap { r = match min(g.skill(k.P_TWO_WEAPON_COMBAT), g.skill(s)) { 0 | 1 => - 9, 2 => - 7, 3 => - 5, _ => - 3 } }
+        else { r = match g.skill(s) { 0 | 1 => - 4, 2 => 0, 3 => 2, _ => 3 } }
+    }
+    if g.u.steed != 0 { r += match g.skill(k.P_RIDING) { 0 | 1 => - 2, 2 => - 1, _ => 0 }; if g.u.twoweap { r -= 2 } }
+    r
+}
+fn Game.skill_dam(g: Game, o: Option<i64>, bare: bool) -> i64 {
+    let r: i64 = 0
+    if bare { let b = max(g.skill(k.P_BARE_HANDED_COMBAT), 1) - 1; r = b * 3 / (if g.martial() { 2 } else { 1 }) / (if g.martial() { 1 } else { 2 }) + 1 }
+    else if o is .Some(s) {
+        if s == 0 { r = 0 }
+        else if g.u.twoweap { r = match min(g.skill(k.P_TWO_WEAPON_COMBAT), g.skill(s)) { 0 | 1 => - 3, 2 => - 1, 3 => 0, _ => 1 } }
+        else { r = match g.skill(s) { 0 | 1 => - 2, 2 => 0, 3 => 1, _ => 2 } }
+    }
+    if g.u.steed != 0 { r += match g.skill(k.P_RIDING) { 3 => 1, 4 => 2, _ => 0 } }
+    r
+}
+pub fn Game.str_hit(g: Game) -> i64 {
+    if g.poly() { return if g.body().lvl < 3 { 1 } else { 0 } }
+    let s = g.acurr(k.A_STR)
+    let r: i64 = if s < 6 { - 2 } else if s < 8 { - 1 } else if s < 17 { 0 } else if s <= 68 { 1 } else if s < 118 { 2 } else { 3 }
+    if g.u.level < 3 { r += 1 }
+    let d = g.acurr(k.A_DEX)
+    if d < 4 { r - 3 } else if d < 6 { r - 2 } else if d < 8 { r - 1 } else if d < 14 { r } else { r + d - 14 }
+}
+pub fn Game.str_dam(g: Game) -> i64 {
+    if g.poly() && g.form() == k.PM_STEAM_VORTEX { return 0 }
+    let s = g.acurr(k.A_STR)
+    if s < 6 { - 1 } else if s < 16 { 0 } else if s < 17 { 1 } else if s == 18 || s == 17 { if s == 18 { 2 } else { 1 } } else if s <= 93 { 3 } else if s <= 108 { 4 } else if s < 118 { 5 } else { 6 }
+}
+
+// ---- weapon numbers ---------------------------------------------------------------------
+
+/// To-hit help a weapon gives against a kind of monster.
+pub fn Game.hitval(mut g: Game, o: Obj, m: i64, x: i64, y: i64) -> i64 {
+    let r: i64 = 0
+    if o.is_weapon() { r += o.spe }
+    r += o.t().oc1
+    if o.cls == k.WEAPON_CLASS && o.blessed && (undead(m) || demon(m)) { r += 2 }
+    let s = weapon_skill(o)
+    if s == k.P_SPEAR && (mt(m).sym == k.S_XORN || mt(m).sym == k.S_DRAGON || mt(m).sym == k.S_JABBERWOCK || mt(m).sym == k.S_NAGA || mt(m).sym == k.S_GIANT) { r += 2 }
+    if o.otyp == k.TRIDENT && swimmer(m) { if g.is_pool(x, y) { r += 4 } else if mt(m).sym == k.S_EEL || mt(m).sym == k.S_SNAKE { r += 2 } }
+    if o.is_pick() && phaser(m) && f1(m, k.M1_THICK_HIDE) { r += 2 }
+    if o.art > 0 { let a = arti(o.art); if a.attk.n > 0 && spec_applies(a, m) { r += g.rnd(a.attk.n) } }
+    r
+}
+pub fn spec_applies(a: data.ArtType, m: i64) -> bool {
+    if !has(a.spfx, k.SPFX_DBONUS | k.SPFX_ATTK) { return a.attk.ad == k.AD_PHYS }
+    let t = mt(m)
+    if has(a.spfx, k.SPFX_DMONS) { return a.mtype == m }
+    if has(a.spfx, k.SPFX_DCLAS) { return a.mtype == t.sym }
+    if has(a.spfx, k.SPFX_DFLAG1) { return t.f1 & a.mtype != 0 }
+    if has(a.spfx, k.SPFX_DFLAG2) { return t.f2 & a.mtype != 0 }
+    if has(a.spfx, k.SPFX_DALIGN) { return t.aln == k.A_NONE || sgn(t.aln) != a.aln }
+    let r: i64 = match a.attk.ad { k.AD_FIRE => k.FIRE_RES, k.AD_COLD => k.COLD_RES, k.AD_ELEC => k.SHOCK_RES, k.AD_DRST => k.POISON_RES, _ => 0 }
+    if r > 0 { return !has(t.res, 1 << (r - 1)) }
+    if a.attk.ad == k.AD_MAGM || a.attk.ad == k.AD_STUN { return true }
+    if a.attk.ad == k.AD_DRLI { return !undead(m) && !demon(m) && !is_were(m) }
+    true
+}
+/// Rolls a weapon's damage against a kind of monster, before strength and skill.
+pub fn Game.dmgval(mut g: Game, o: Obj, m: i64) -> i64 {
+    let t = o.t()
+    let large = big(m)
+    if o.otyp == k.CREAM_PIE { return 0 }
+    let r: i64 = if large { if t.ldam > 0 { g.rnd(t.ldam) } else { 0 } } else if t.sdam > 0 { g.rnd(t.sdam) } else { 0 }
+    if large {
+        r += match o.otyp { k.IRON_CHAIN | k.CROSSBOW_BOLT | k.MORNING_STAR | k.PARTISAN | k.RUNESWORD | k.ELVEN_BROADSWORD | k.BROADSWORD => 1, k.FLAIL | k.RANSEUR | k.VOULGE => g.rnd(4), k.ACID_VENOM | k.HALBERD | k.SPETUM => g.rnd(6), k.BATTLE_AXE | k.BARDICHE | k.TRIDENT => g.d(2, 4), k.TSURUGI | k.DWARVISH_MATTOCK | k.TWO_HANDED_SWORD => g.d(2, 6), _ => 0 }
+    } else {
+        r += match o.otyp { k.IRON_CHAIN | k.CROSSBOW_BOLT | k.MACE | k.SILVER_MACE | k.WAR_HAMMER | k.FLAIL | k.SPETUM | k.TRIDENT => 1, k.BATTLE_AXE | k.BARDICHE | k.BILL_GUISARME | k.GUISARME | k.LUCERN_HAMMER | k.MORNING_STAR | k.RANSEUR | k.BROADSWORD | k.ELVEN_BROADSWORD | k.RUNESWORD | k.VOULGE => g.rnd(4), k.ACID_VENOM => g.rnd(6), _ => 0 }
+    }
+    if o.is_weapon() { r = max(r + o.spe, 0) }
+    if t.mat <= k.LEATHER && f1(m, k.M1_THICK_HIDE) { r = 0 }
+    if m == k.PM_SHADE && !(o.blessed || t.mat == k.SILVER) { r = 0 }
+    if o.otyp == k.HEAVY_IRON_BALL && r > 0 { r += max((o.weight() - 480) / 160, 0) }
+    if o.is_weapon() || o.cls == k.GEM_CLASS || o.otyp == k.HEAVY_IRON_BALL {
+        let b: i64 = 0
+        if o.blessed && (undead(m) || demon(m)) { b += g.rnd(4) }
+        if o.is_axe() && (m == k.PM_WOOD_GOLEM) { b += g.rnd(4) }
+        if t.mat == k.SILVER && hates_silver(m) { b += g.rnd(20) }
+        if o.lit && o.art > 0 && m == k.PM_GREMLIN { b += g.rnd(8) }
+        r += b
+    }
+    if r > 0 { r = max(r - max(o.ero, o.ero2), 1) }
+    r
+}
+/// Extra effects of an artifact hit. Changes `dmg`; returns whether it gave its own message.
+fn Game.artifact_hit(mut g: Game, i: u64, art: i64, mut dmg: i64, die: i64) -> bool {
+    let a = arti(art)
+    let m = g.lvl.mons[i].num
+    let applies = spec_applies(a, m) && !(a.attk.ad == k.AD_DRLI && g.lvl.mons[i].resist_type(k.DRAIN_RES))
+    if applies && (a.attk.d > 0 || a.attk.ad != k.AD_PHYS || art == k.ART_GRIMTOOTH) { dmg += if a.attk.d > 0 { g.rnd(a.attk.d) } else { max(dmg, 1) } }
+    let see = g.sees_mon(i)
+    let who = g.mon_nam(i)
+    match a.attk.ad {
+        k.AD_FIRE => { if applies { g.pline("The fiery blade burns $who!"); return true } }
+        k.AD_COLD => { if applies { g.pline("The ice-cold blade freezes $who!"); return true } }
+        k.AD_ELEC => { if applies { g.pline("The massive hammer hits! Lightning strikes $who!"); if g.rn2(5) == 0 { g.mon_loses_items(i, 2) }; return true } }
+        k.AD_MAGM => { if applies { g.pline("A hail of magic missiles strikes $who!"); return true } }
+        k.AD_STUN => if die <= 8 {
+            // Magicbane: the lower its enchantment, the more it does.
+            let spe = if g.worn_i(k.W_WEP) is .Some(w) { g.inv[w].spe } else { 0 }
+            let scare = g.rn2(8) > spe
+            dmg += g.rnd(4)
+            if scare && die <= 2 { g.pline("The magic-absorbing blade cancels $who!"); g.lvl.mons[i].cancelled = true }
+            else if scare && die <= 4 { g.pline("The magic-absorbing blade scares $who!"); g.monflee(i, 3, false, true) }
+            else if die <= 6 { g.pline("The magic-absorbing blade stuns $who!"); g.lvl.mons[i].stun = true }
+            else { g.pline("The magic-absorbing blade probes $who!") }
+            return true
+        },
+        _ => (),
+    }
+    if has(a.spfx, k.SPFX_BEHEAD) {
+        if art == k.ART_TSURUGI_OF_MURAMASA && die == 1 {
+            if big(m) { g.pline("You slice deeply into $who!"); dmg *= 2; return true }
+            g.pline("The razor-sharp blade cuts $who in half!")
+            dmg = 2 * g.lvl.mons[i].hp + 200
+            return true
+        }
+        if art == k.ART_VORPAL_BLADE && (die == 1 || m == k.PM_JABBERWOCK) {
+            if f1(m, k.M1_NOHEAD) { g.pline("Somehow, you miss $who wildly."); dmg = 0; return true }
+            if f1(m, k.M1_UNSOLID) || m == k.PM_GHOST { g.pline("Vorpal Blade passes through $who's neck."); return true }
+            g.pline("Vorpal Blade ${if g.one(2) { "beheads" } else { "decapitates" }} $who!")
+            dmg = 2 * g.lvl.mons[i].hp + 200
+            return true
+        }
+    }
+    if has(a.spfx, k.SPFX_DRLI) && applies {
+        let n = g.d(1, 8)
+        if see { g.pline(if art == k.ART_STORMBRINGER { "The black blade draws the life from $who!" } else { "The ${if art > 0 { "blade" } else { "" }} draws the life from $who!" }) }
+        dmg += n
+        g.lvl.mons[i].hpmax = max(g.lvl.mons[i].hpmax - n, 1)
+        if g.lvl.mons[i].lev == 0 { dmg = g.lvl.mons[i].hp + 1 } else { g.lvl.mons[i].lev -= 1 }
+        g.heal(n / 2, 0)
+        return true
+    }
+    false
+}
+
+// ---- making enemies ---------------------------------------------------------------------
+
+pub fn Game.monflee(mut g: Game, i: u64, time: i64, first: bool, msg: bool) {
+    if g.lvl.mons[i].hp <= 0 || first && g.lvl.mons[i].flee { return }
+    if g.u.stuck == g.lvl.mons[i].id && !g.u.swallowed { g.u.stuck = 0 }
+    let was = g.lvl.mons[i].flee
+    if time == 0 { g.lvl.mons[i].fleetim = 0 } else if !was || g.lvl.mons[i].fleetim > 0 { g.lvl.mons[i].fleetim = min(max(time, g.lvl.mons[i].fleetim) + 1, 127) }
+    if !was && msg && g.sees_mon(i) && g.lvl.mons[i].ap == 0 {
+        let n = g.Mon_nam(i)
+        if !g.lvl.mons[i].can_move() || mt(g.lvl.mons[i].num).mov == 0 { g.pline("$n seems to flinch.") } else { g.pline("$n turns to flee.") }
+    }
+    g.lvl.mons[i].flee = true
+}
+/// A peaceful monster was attacked.
+pub fn Game.make_angry(mut g: Game, i: u64, attacked: bool) {
+    if !g.lvl.mons[i].peaceful || g.lvl.mons[i].tame > 0 { return }
+    g.lvl.mons[i].wait = false
+    if attacked && g.u.conduct[0] >= 0 {
+        if g.lvl.mons[i].priest is .Some(p) { if !g.lvl.mons[i].minion { g.adjalign(if p.align == g.u.align { - 5 } else { 2 }) } }
+        else { g.adjalign(- 1) }
+        if g.is_role(k.PM_KNIGHT) && g.u.level < 30 { g.bad("You caitiff!"); g.adjalign(- 1) }
+    }
+    g.lvl.mons[i].peaceful = false
+    let m = std.mem.replace(mut g.lvl.mons[i], Mon {})
+    g.set_malign(mut m)
+    g.lvl.mons[i] = move m
+    if g.sees_mon(i) { let n = g.Mon_nam(i); if humanoid(g.lvl.mons[i].num) || g.lvl.mons[i].shk is .Some(_) || g.lvl.mons[i].guard { g.pline("$n gets angry!") } else { g.pline("$n growls!") } }
+    if g.lvl.mons[i].shk is .Some(_) { g.shk_angry(i) }
+    if g.lvl.town && !g.lvl.mons[i].guard && f2(g.lvl.mons[i].num, k.M2_PEACEFUL) || is_watch(g.lvl.mons[i].num) { g.anger_watch() }
+    if g.station(g.lvl.mons[i].num) == k.MS_GUARDIAN || g.station(g.lvl.mons[i].num) == k.MS_LEADER {
+        for j in 0..g.lvl.mons.len() { if g.lvl.mons[j].hp > 0 && g.lvl.mons[j].peaceful && (g.station(g.lvl.mons[j].num) == k.MS_GUARDIAN || g.station(g.lvl.mons[j].num) == k.MS_LEADER) { g.lvl.mons[j].peaceful = false } }
+    }
+}
+pub fn is_watch(m: i64) -> bool { m == k.PM_WATCHMAN || m == k.PM_WATCH_CAPTAIN }
+pub fn Game.anger_watch(mut g: Game) {
+    let any = false
+    for j in 0..g.lvl.mons.len() { if is_watch(g.lvl.mons[j].num) && g.lvl.mons[j].hp > 0 && g.lvl.mons[j].peaceful { g.lvl.mons[j].peaceful = false; g.lvl.mons[j].sleeping = false; any = true } }
+    if any { g.hear("the shrill sound of a guard's whistle.") }
+}
+pub fn Game.wakeup(mut g: Game, i: u64, attacked: bool) {
+    g.lvl.mons[i].sleeping = false
+    g.lvl.mons[i].wait = false
+    if g.lvl.mons[i].ap != 0 && g.lvl.mons[i].ap != 3 { g.lvl.mons[i].ap = 0; g.vision_stale = true }
+    if attacked { g.make_angry(i, true) }
+}
+
+// ---- death of monsters ------------------------------------------------------------------
+
+/// Drops everything a monster carries where it stands.
+pub fn Game.drop_all(mut g: Game, i: u64) {
+    let v: Vec<Obj> = std.mem.replace(mut g.lvl.mons[i].inv, [])
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    while v.len() > 0 { let o = take_at(mut v, 0); o.worn = 0; g.drop_at(move o, x, y) }
+}
+/// Kills a monster without crediting anyone. Returns false if an amulet or a second shape saved it.
+pub fn Game.mon_dead(mut g: Game, i: u64) -> bool {
+    g.lvl.mons[i].hp = 0
+    let cham = g.lvl.mons[i].cham
+    let seen = g.sees_dead(i)
+    for j in 0..g.lvl.mons[i].inv.len() {
+        if g.lvl.mons[i].inv[j].otyp == k.AMULET_OF_LIFE_SAVING && g.lvl.mons[i].inv[j].worn != 0 && !nonliving(g.lvl.mons[i].num) {
+            if seen { g.pline("But wait..."); g.pline("${s_suffix(cap(g.mon_nam_known(i)))} medallion begins to glow!"); g.learn(k.AMULET_OF_LIFE_SAVING); g.pline("The medallion crumbles to dust!") }
+            let _ = take_at(mut g.lvl.mons[i].inv, j)
+            g.lvl.mons[i].hp = max(g.lvl.mons[i].hpmax, 10)
+            g.lvl.mons[i].hpmax = g.lvl.mons[i].hp
+            g.lvl.mons[i].frozen = 0
+            return false
+        }
+    }
+    if cham >= 0 && is_vampire(cham) && cham != g.lvl.mons[i].num {
+        let n = cap(g.mon_nam_known(i))
+        g.lvl.mons[i].num = cham
+        g.lvl.mons[i].cham = - 1
+        g.lvl.mons[i].hpmax = max(g.lvl.mons[i].hpmax, 10)
+        g.lvl.mons[i].hp = g.lvl.mons[i].hpmax
+        if seen { g.alert("$n suddenly transforms and rises as ${an(mname(cham))}!") }
+        return false
+    }
+    let real = if cham >= 0 { cham } else { g.lvl.mons[i].num }
+    let vi = real.to_u64()
+    g.vit[vi].died = min(g.vit[vi].died + 1, 255)
+    if g.vit[vi].died >= (if real == k.PM_NAZGUL { 9 } else if real == k.PM_ERINYS { 3 } else { 120 }) && g.vit[vi].gone & k.G_GENOD == 0 && !unique(real) { g.vit[vi].gone |= k.G_EXTINCT }
+    if g.u.stuck == g.lvl.mons[i].id { if g.u.swallowed { g.expel(i) }; g.u.stuck = 0 }
+    if g.u.steed == g.lvl.mons[i].id { g.u.steed = 0 }
+    if real == k.PM_MEDUSA { g.achieve(k.ACH_MEDU) }
+    if g.station(real) == k.MS_NEMESIS && !g.u.qnemdead { g.u.qnemdead = true; g.quest_note("killed_nemesis") }
+    if real == g.role().leader { g.u.qleadead = true }
+    if real == k.PM_WIZARD_OF_YENDOR { g.wizdead += 1; if !g.u.demigod { g.u.demigod = true; g.u.udgcnt = g.rn1(250, 50) }; g.vit[vi].gone = 0 }
+    if g.lvl.mons[i].shk is .Some(_) { g.shk_died(i) }
+    if g.lvl.mons[i].guard { g.u.vault = 0; g.lvl.guard.done = true; g.fade_corridor() }
+    g.drop_all(i)
+    g.vision_stale = true
+    true
+}
+fn Game.sees_dead(g: Game, i: u64) -> bool { g.cansee(g.lvl.mons[i].x, g.lvl.mons[i].y) && (!g.lvl.mons[i].invis || g.sees_invis()) }
+/// Leaves a corpse, or whatever this kind of monster leaves instead.
+pub fn Game.leave_corpse(mut g: Game, i: u64) fails { Stop } {
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let m = g.lvl.mons[i].num
+    let t = mt(m)
+    for j in 0..6u64 {
+        if t.atk[j].at == k.AT_BOOM {
+            let n = g.d(if t.atk[j].n > 0 { t.atk[j].n } else { t.lvl + 1 }, t.atk[j].d)
+            if g.sees_dead(i) { g.pline("${cap(g.mon_nam_known(i))} explodes!") }
+            g.explode(x, y, 0, n, "a gas spore's explosion", false)?
+            return
+        }
+    }
+    if t.sym == k.S_LICH { if g.cansee(x, y) { g.pline("${s_suffix(cap(g.mon_nam_known(i)))} body crumbles into dust.") }; return }
+    if g.lvl.nodeath && !unique(m) && g.rn2(3) != 0 { return }
+    let sure = (big(m) || m == k.PM_LIZARD) && !g.lvl.mons[i].cloned || is_golem(m) || m >= k.PM_ARCHEOLOGIST && m <= k.PM_WIZARD || is_rider(m) || g.lvl.mons[i].minion
+    let odds = 2 + (if t.geno & k.G_FREQ < 2 { 1 } else { 0 }) + (if tiny(m) { 1 } else { 0 })
+    if !sure && !g.one(odds) { return }
+    let id: i64 = 0
+    match m {
+        k.PM_GRAY_DRAGON | k.PM_GOLD_DRAGON | k.PM_SILVER_DRAGON | k.PM_RED_DRAGON | k.PM_ORANGE_DRAGON | k.PM_WHITE_DRAGON | k.PM_BLACK_DRAGON | k.PM_BLUE_DRAGON | k.PM_GREEN_DRAGON | k.PM_YELLOW_DRAGON => { if g.one(if g.lvl.mons[i].revived { 20 } else { 3 }) { let id2 = g.mksobj_at(k.GRAY_DRAGON_SCALES + m - k.PM_GRAY_DRAGON, x, y); if g.floor_by_id(id2) is .Some(q) { g.lvl.objs[q].spe = 0; g.lvl.objs[q].cursed = false; g.lvl.objs[q].blessed = false } }; id = g.mkcorpse(k.CORPSE, m, x, y) }
+        k.PM_WHITE_UNICORN | k.PM_GRAY_UNICORN | k.PM_BLACK_UNICORN => { if g.lvl.mons[i].revived && g.rn2(2) != 0 { if g.cansee(x, y) { g.pline("${s_suffix(cap(g.mon_nam_known(i)))} recently regrown horn crumbles to dust.") } } else { let _ = g.mksobj_at(k.UNICORN_HORN, x, y) }; id = g.mkcorpse(k.CORPSE, m, x, y) }
+        k.PM_LONG_WORM => { let _ = g.mksobj_at(k.WORM_TOOTH, x, y); id = g.mkcorpse(k.CORPSE, m, x, y) }
+        k.PM_IRON_GOLEM => for _ in 0..g.d(2, 6) { let _ = g.mksobj_at(k.IRON_CHAIN, x, y) },
+        k.PM_GLASS_GOLEM => for _ in 0..g.d(2, 4) { let _ = g.mksobj_at(k.FLINT - 1 - g.rn2(8), x, y) },
+        k.PM_CLAY_GOLEM => { let id2 = g.mksobj_at(k.ROCK, x, y); if g.floor_by_id(id2) is .Some(q) { g.lvl.objs[q].quan = g.rn2(20) + 50 } }
+        k.PM_STONE_GOLEM => { let _ = g.mkcorpse(k.STATUE, m, x, y) }
+        k.PM_WOOD_GOLEM => for _ in 0..g.d(2, 4) { let _ = g.mksobj_at(if g.one(2) { k.QUARTERSTAFF } else if g.one(3) { k.SMALL_SHIELD } else if g.one(3) { k.CLUB } else if g.one(3) { k.ELVEN_SPEAR } else { k.BOOMERANG }, x, y) },
+        k.PM_ROPE_GOLEM => for _ in 0..g.rn2(3) { let _ = g.mksobj_at(if g.rn2(2) != 0 { k.LEASH } else { k.BULLWHIP }, x, y) },
+        k.PM_LEATHER_GOLEM => for _ in 0..g.d(2, 4) { let _ = g.mksobj_at(k.LEATHER_ARMOR, x, y) },
+        k.PM_GOLD_GOLEM => { let n = 200 - g.rnl(101); g.mkgold(n, x, y) }
+        k.PM_PAPER_GOLEM => { let id2 = g.mksobj_at(k.SCR_BLANK_PAPER, x, y); if g.floor_by_id(id2) is .Some(q) { g.lvl.objs[q].quan = g.rnd(4); g.lvl.objs[q].cursed = false; g.lvl.objs[q].blessed = false } }
+        k.PM_GRAY_OOZE | k.PM_BROWN_PUDDING | k.PM_GREEN_SLIME | k.PM_BLACK_PUDDING => { let gl: i64 = match m { k.PM_GRAY_OOZE => k.GLOB_OF_GRAY_OOZE, k.PM_BROWN_PUDDING => k.GLOB_OF_BROWN_PUDDING, k.PM_GREEN_SLIME => k.GLOB_OF_GREEN_SLIME, _ => k.GLOB_OF_BLACK_PUDDING }; let o = g.mksobj(gl, true, false); o.mnum = m; g.place(move o, x, y) }
+        _ => {
+            if t.geno & k.G_NOCORPSE != 0 { return }
+            let c = undead_to_corpse(m)
+            id = g.mkcorpse(k.CORPSE, c, x, y)
+            if c != m && t.sym != k.S_VAMPIRE { if g.floor_by_id(id) is .Some(q) { g.lvl.objs[q].age -= 100 } }
+        }
+    }
+    if g.lvl.mons[i].name.len() > 0 && id > 0 { if g.floor_by_id(id) is .Some(q) { g.lvl.objs[q].name = g.lvl.mons[i].name.clone() } }
+    g.vision_stale = true
+}
+/// A monster dies by something other than the hero.
+pub fn Game.mon_killed(mut g: Game, i: u64, how: str) fails { Stop } {
+    if g.lvl.mons[i].hp <= - 9999 { return }
+    let seen = g.sees_dead(i) || g.u.steed == g.lvl.mons[i].id
+    let n = cap(g.mon_nam_known(i))
+    let pet = g.lvl.mons[i].tame > 0
+    if seen { g.pline("$n is ${if nonliving(g.lvl.mons[i].num) { "destroyed" } else { "killed" }}${if how.len() > 0 { " by the $how" } else { "" }}!") }
+    else if pet { g.pline("You have a sad feeling for a moment, then it passes.") }
+    if g.mon_dead(i) { g.leave_corpse(i)?; g.lvl.mons[i].hp = - 9999 }
+}
+/// The hero kills a monster and answers for it.
+pub fn Game.killed(mut g: Game, i: u64, quiet: bool) fails { Stop } {
+    if g.lvl.mons[i].hp <= - 9999 { return }
+    let m = g.lvl.mons[i].num
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let t = mt(m)
+    g.lvl.mons[i].hp = 0
+    if !quiet { let n = if g.lvl.mons[i].tame > 0 && g.lvl.mons[i].name.len() == 0 { "poor ${g.bare_name(i)}" } else if g.sees_dead(i) || g.senses_mon(i) || g.u.swallowed { g.mon_nam_known(i) } else { "it" }; g.good("You ${if nonliving(m) { "destroy" } else { "kill" }} $n!") }
+    g.u.conduct[C_KILL] += 1
+    let was_tame = g.lvl.mons[i].tame > 0
+    let was_peace = g.lvl.mons[i].peaceful
+    let malign = g.lvl.mons[i].malign
+    let xp = g.experience(i)
+    if !g.mon_dead(i) { return }
+    let swallowed = g.u.swallowed
+    if !swallowed {
+        if g.one(6) && t.geno & k.G_NOCORPSE == 0 && t.sym != k.S_KOP && !g.lvl.mons[i].cloned && !g.lvl.nodeath {
+            let o = g.mkobj(0, true)
+            let bulky = o.t().big || o.weight() > 30
+            if o.cls == k.FOOD_CLASS && !f1(m, k.M1_HUMANOID) && o.otyp != k.CORPSE || o.otyp == k.STATUE || o.otyp == k.BOULDER || t.siz < k.MZ_HUMAN && bulky { let _ = o } else { g.drop_at(move o, x, y) }
+        }
+        g.leave_corpse(i)?
+    }
+    g.lvl.mons[i].hp = - 9999
+    let kin = f2(m, k.M2_HUMAN) && !undead(m) && (g.is_race(k.PM_HUMAN) || g.is_race(k.PM_ELF)) || is_elf(m) && g.is_race(k.PM_ELF)
+    if kin && !was_tame && !f2(m, k.M2_HOSTILE) && g.station(m) != k.MS_NEMESIS && g.u.align != - 1 { g.revoke(k.TELEPAT, INTRINSIC); g.change_luck(- 2); g.bad("You murderer!"); g.vision_stale = true }
+    if t.sym == k.S_UNICORN && sgn(g.u.align) == sgn(t.aln) { g.change_luck(- 5); g.bad("You feel guilty...") }
+    if was_tame { g.adjalign(- 15); g.change_luck(- 5); g.bad("You murderer!"); if !g.deaf() { g.hear("the shrieks of anguish!") }; g.revoke(k.TELEPAT, INTRINSIC) }
+    else if was_peace { g.adjalign(if f2(m, k.M2_PEACEFUL) { - 15 } else { - 5 }); g.change_luck(- 5) }
+    if g.station(m) == k.MS_NEMESIS { g.adjalign((10 + g.moves / 200) / 4) }
+    if g.station(m) == k.MS_GUARDIAN { g.adjalign(- 14); if !g.hallu() { g.bad("That was probably a bad idea...") } }
+    if g.station(m) == k.MS_LEADER { g.adjalign(- (g.u.record + 14)); g.bad("That was a bad idea...") }
+    if g.lvl.mons[i].priest is .Some(p) { if !g.lvl.mons[i].minion { g.adjalign(if p.align == g.u.align { - 2 } else { 2 }); if g.lvl.has_temple && p.align == g.u.align { g.u.prayer += 20 } } }
+    g.adjalign(malign)
+    g.more_exp(xp, 0)
+}
+/// Experience for killing a monster.
+pub fn Game.experience(g: Game, i: u64) -> i64 {
+    let m = g.lvl.mons[i].num
+    let t = mt(m)
+    let l = g.lvl.mons[i].lev
+    let r = 1 + l * l
+    let ac = g.lvl.mons[i].ac()
+    if ac < 3 { r += (7 - ac) * (if ac < 0 { 2 } else { 1 }) }
+    if t.mov > 12 { r += if t.mov > 18 { 5 } else { 3 } }
+    for j in 0..6u64 {
+        let a = t.atk[j]
+        if a.at > k.AT_BUTT { r += if a.at == k.AT_WEAP { 5 } else if a.at == k.AT_MAGC { 10 } else { 3 } }
+        if a.ad == k.AD_DRLI || a.ad == k.AD_STON || a.ad == k.AD_SLIM { r += 50 } else if a.ad != k.AD_PHYS { r += l }
+        if a.n * a.d > 23 { r += l }
+        if a.ad == k.AD_WRAP && t.sym == k.S_EEL && !g.prop(k.MAGICAL_BREATHING) { r += 1000 }
+    }
+    if f2(m, k.M2_NASTY) { r += if l > 8 { 50 } else { 7 } }
+    if l > 8 { r += 50 }
+    if g.lvl.mons[i].revived || g.lvl.mons[i].cloned {
+        let n = g.vit[m.to_u64()].died
+        let (d, lim, c): (i64, i64, i64) = (2, 20, 0)
+        while c < n && r > 1 { r = (r + d - 1) / d; if c + lim >= n { break }; c += lim; if lim < 60 { lim += 20 }; d += 1 }
+    }
+    r
+}
+
+// ---- striking ---------------------------------------------------------------------------
+
+pub fn Game.to_hit(mut g: Game, i: u64) -> i64 {
+    let r = 1 + g.luck() + g.str_hit() + g.lvl.mons[i].ac() + g.u.hitinc + (if g.poly() { g.body().lvl } else { g.u.level })
+    if g.lvl.mons[i].stun { r += 2 }
+    if g.lvl.mons[i].flee { r += 2 }
+    if g.lvl.mons[i].sleeping { r += 2 }
+    if g.lvl.mons[i].frozen > 0 { r += 4 }
+    if g.is_race(k.PM_ELF) && f2(g.lvl.mons[i].num, k.M2_ORC) { r += 1 }
+    if g.is_role(k.PM_MONK) && !g.poly() { if g.wears(k.W_ARM) { r -= 20 } else if !g.wears(k.W_WEP) && !g.wears(k.W_ARMS) { r += g.u.level / 3 + 2 } }
+    let b = g.burden()
+    if b > 0 { r -= b * 2 - 1 }
+    if g.u.trap > 0 { r -= 3 }
+    r
+}
+/// One blow at a monster. `wi` is the weapon's index. Returns whether the monster still lives.
+pub fn Game.strike(mut g: Game, i: u64, wi: Option<u64>, die: i64, applied: bool) -> bool fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let who = g.mon_nam(i)
+    let dmg: i64 = 0
+    let own = false
+    let bonus = true
+    let skilled = false
+    let train = false
+    let bare = wi is .None
+    let silver = false
+    let poison = false
+    let sk: i64 = 0
+    let id: i64 = 0
+    let asleep = !g.lvl.mons[i].can_move()
+    g.wakeup(i, true)
+    if wi is .Some(w) {
+        let o = g.inv[w].clone()
+        id = o.id
+        sk = weapon_skill(o)
+        silver = o.t().mat == k.SILVER && hates_silver(m)
+        if o.is_weapon() {
+            // Launchers, missiles and poles make poor clubs.
+            if o.is_launcher() || o.is_missile() || o.is_ammo() || o.is_pole() && !applied && g.u.steed == 0 && o.art != k.ART_SNICKERSNEE {
+                dmg = if m == k.PM_SHADE && !silver { 0 } else { g.rnd(2) }
+                if silver { dmg += g.rnd(20) }
+            } else {
+                skilled = true
+                dmg = g.dmgval(o, m)
+                train = dmg > 1
+                if g.is_role(k.PM_HEALER) && sk == k.P_KNIFE { dmg += min(3, g.vit[m.to_u64()].died / 6) }
+                if train && g.is_role(k.PM_ROGUE) && !g.poly() && !g.u.twoweap && (g.lvl.mons[i].flee || asleep) { g.good("You strike $who from behind!"); dmg += g.rnd(g.u.level); own = true }
+                if o.art > 0 { if g.artifact_hit(i, o.art, mut dmg, die) { own = true; if dmg == 0 { return true } } }
+                if o.poisoned { poison = true }
+                if g.u.steed != 0 && sk == k.P_LANCE && dmg > 0 { if g.rnd(20) < g.skill(k.P_LANCE) * 4 - 4 && !g.lvl.mons[i].flies() { g.good("You joust $who!"); dmg += g.d(2, 10); own = true; g.lvl.mons[i].stun = true; if g.one(250) { g.bad("Your lance shatters on impact!"); g.useup_all(w); g.u.twoweap = false } } }
+            }
+        } else {
+            match o.otyp {
+                k.CORPSE => {
+                    if touch_petrifies(o.mnum) { g.pline("You hit $who with ${g.tname(o)}."); if !g.lvl.mons[i].resist_type(k.STONE_RES) { g.stone_mon(i, true)?; return g.lvl.mons[i].hp > 0 } }
+                    dmg = 1 + (if o.mnum >= 0 { mt(o.mnum).siz } else { 0 })
+                }
+                k.EGG => {
+                    bonus = false; own = true; dmg = 1
+                    g.pline("Splat! You hit $who with ${if o.quan > 1 { "some eggs" } else { "an egg" }}.")
+                    g.useup_all(w)
+                    if o.mnum >= 0 && touch_petrifies(o.mnum) && !g.lvl.mons[i].resist_type(k.STONE_RES) { g.stone_mon(i, true)?; return g.lvl.mons[i].hp > 0 }
+                }
+                k.CREAM_PIE => { bonus = false; own = true; g.pline("Splat! The cream pie splashes over ${s_suffix(who)} face!"); g.lvl.mons[i].blinded = min(g.lvl.mons[i].blinded + g.rn1(25, 21), 127); g.useup(w) }
+                k.MIRROR => { own = true; bonus = false; dmg = 1; g.bad("You break your mirror. That's bad luck!"); g.change_luck(- 2); g.useup(w) }
+                k.EXPENSIVE_CAMERA => { g.pline("You succeed in destroying your camera. Congratulations!"); g.useup(w); return true }
+                k.CLOVE_OF_GARLIC => { if undead(m) { let n = g.d(2, 4); g.monflee(i, n, false, true) }; dmg = 1 }
+                k.HEAVY_IRON_BALL | k.BOULDER | k.IRON_CHAIN => dmg = g.dmgval(o, m),
+                _ => {
+                    let mat = o.t().mat
+                    if (mat == k.VEGGY || mat == k.PAPER) && o.cls != k.SPBOOK_CLASS { dmg = 0; bonus = false }
+                    else { let n = (o.weight() + 99) / 100; dmg = if n <= 1 { 1 } else { min(g.rnd(n), 6) }; if silver { dmg += g.rnd(20) } }
+                }
+            }
+        }
+    } else {
+        dmg = if m == k.PM_SHADE { 0 } else { g.rnd(if g.martial() { 4 } else { 2 }) }
+        skilled = true
+        train = dmg > 1
+        sk = k.P_BARE_HANDED_COMBAT
+        if g.worn_i(k.W_ARMG) is .Some(q) { if g.inv[q].blessed && (undead(m) || demon(m)) { dmg += g.rnd(4) } }
+        else if hates_silver(m) { for q in g.inv { if q.worn & (k.W_RINGL | k.W_RINGR) != 0 && g.silver_ring(q.otyp) { silver = true } }; if silver { dmg += g.rnd(20) } }
+        if g.martial() && !g.poly() { dmg += g.rn2(g.acurr(k.A_DEX) / 3 + 1) }
+    }
+    if bonus && dmg > 0 {
+        dmg += g.u.daminc
+        { let sb = g.str_dam(); dmg += if g.u.twoweap { (sb.abs() * 3 + 2) / 4 * sgn(sb) } else if wi is .Some(_) && id > 0 && g.inv_by_id(id) is .Some(w) && g.inv[w].bimanual() { (sb.abs() * 3 + 1) / 2 * sgn(sb) } else { sb } }
+        if skilled { dmg += g.skill_dam(.Some(sk), bare); if train { g.practice(sk, 1); if g.u.twoweap { g.practice(k.P_TWO_WEAPON_COMBAT, 1) } } }
+    }
+    let deadly = false
+    if poison {
+        if g.is_role(k.PM_SAMURAI) { g.bad("You dishonorably use a poisoned weapon!"); g.adjalign(- sgn(g.u.align)) }
+        else if g.u.align > 0 && g.u.record > - 10 { g.bad("You feel like an evil coward for using a poisoned weapon."); g.adjalign(- 1) }
+        if g.one(4) && id > 0 { if g.inv_by_id(id) is .Some(w) { g.inv[w].poisoned = false; g.pline("Your ${g.xname(g.inv[w])} ${g.inv[w].v("are")} no longer poisoned.") } }
+        if g.lvl.mons[i].resist_type(k.POISON_RES) { () } else if g.rn2(10) != 0 { dmg += g.rnd(6) } else { deadly = true }
+    }
+    if dmg < 1 { dmg = if bonus && m != k.PM_SHADE { 1 } else { 0 }; if m == k.PM_SHADE && !own { g.pline("Your ${if bare { g.part("hand") } else { "weapon" }} passes harmlessly through $who."); own = true } }
+    if bare && dmg > 1 && g.martial() && !g.poly() && g.rnd(100) < g.skill(k.P_BARE_HANDED_COMBAT) * 2 && !big(m) && !f1(m, k.M1_THICK_HIDE) {
+        if g.sees_mon(i) { g.pline("${cap(who)} staggers from your powerful strike!") }
+        g.hurtle_mon(i, g.u.x, g.u.y, 1)?
+        own = true
+    }
+    g.lvl.mons[i].hp -= dmg
+    if g.lvl.mons[i].tame > 0 && dmg > 0 { g.abuse_pet(i); g.monflee(i, 10 * g.rnd(max(dmg, 1)), false, false) }
+    let dead = g.lvl.mons[i].hp < 1
+    if (m == k.PM_BLACK_PUDDING || m == k.PM_BROWN_PUDDING) && !dead && wi is .Some(_) && id > 0 { if g.inv_by_id(id) is .Some(w) { if g.inv[w].t().mat == k.IRON && g.lvl.mons[i].hp > 1 && !g.lvl.mons[i].cancelled { if g.clone_mon(i) { g.pline("${cap(who)} divides as you hit it!"); own = true } } } }
+    if !own && !dead {
+        let v: str = if bare { if g.martial() { ["strike", "kick", "hit", "punch"][g.rn2(4).to_u64()].clone() } else { "hit" } } else if g.is_role(k.PM_BARBARIAN) { "smite" } else { "hit" }
+        g.pline("You $v $who${if dmg > 12 + g.u.level { "!" } else { "." }}")
+    }
+    if silver { g.pline("The silver sears ${if g.sees_mon(i) { "$who's flesh" } else { "its flesh" }}!".replace("s's flesh", "s' flesh")) }
+    if deadly { g.good("The poison was deadly..."); g.killed(i, true)?; return false }
+    if dead { g.killed(i, false)?; return g.lvl.mons[i].hp > 0 }
+    if g.u.umconf > 0 && !g.lvl.mons[i].conf { g.u.umconf -= 1; g.pline(if g.u.umconf > 0 { "Your hands glow less brightly ${g.hcolor("red")}." } else { "Your hands stop glowing ${g.hcolor("red")}." }); if !g.lvl.mons[i].conf && !g.mon_resists(i, k.SPBOOK_CLASS) { g.lvl.mons[i].conf = true; if g.sees_mon(i) { g.pline("${cap(who)} appears confused.") } } }
+    if g.one(25) && g.lvl.mons[i].hp < g.lvl.mons[i].hpmax / 2 && !(g.u.swallowed && g.u.stuck == g.lvl.mons[i].id) { let n = if g.one(3) { g.rnd(100) } else { 0 }; g.monflee(i, n, false, true) }
+    g.lvl.mons[i].hp > 0
+}
+pub fn Game.silver_ring(g: Game, otyp: i64) -> bool { g.info[otyp.to_u64()].mat == k.SILVER }
+/// The hero attacks with what they have in hand. Assumes any question has been settled.
+pub fn Game.attack(mut g: Game, i: u64) fails { Stop } {
+    g.halt()
+    g.did_move = true
+    let (mx, my) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    if g.lvl.mons[i].priest is .Some(_) && g.lvl.mons[i].peaceful { g.temple_wrath(i)?; if g.lvl.mons[i].hp <= 0 { return } }
+    if g.poly() { g.poly_attack(i)?; return }
+    g.exercise(k.A_STR, true)
+    g.u.conduct[C_WEAPON] += if g.wears(k.W_WEP) { 1 } else { 0 }
+    if g.burden() >= 3 && g.one(2) { g.pline("You are too burdened to strike well.") }
+    if touch_petrifies(g.lvl.mons[i].num) && !g.wears(k.W_WEP) && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) {
+        g.bad("You hit ${g.mon_nam(i)} with your bare ${plural(g.part("hand"))}.")
+        g.petrify(an(mname(g.lvl.mons[i].num)))?
+        return
+    }
+    let hits: i64 = if g.u.twoweap { 2 } else { 1 }
+    let n = g.to_hit(i)
+    for h in 0..hits {
+        if g.lvl.mons[i].hp <= 0 || distmin(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) > 1 { break }
+        let w = g.worn_i(if h == 0 { k.W_WEP } else { k.W_SWAPWEP })
+        let bare = w is .None
+        let t = n
+        if w is .Some(q) { let o = g.inv[q].clone(); t += g.hitval(o, g.lvl.mons[i].num, mx, my) + g.skill_hit(.Some(weapon_skill(o)), false) } else { t += g.skill_hit(.None, bare) }
+        let die = g.rnd(20)
+        let hit = t > die || g.u.swallowed
+        if g.wields_art(k.ART_CLEAVER) && h == 0 && !g.u.swallowed { g.cleave(i, t)? ; break }
+        if hit { g.exercise(k.A_DEX, true); let _ = g.strike(i, w, die, false)? } else { g.miss_msg(i); if g.lvl.mons[i].can_move() || g.one(2) { g.wakeup(i, true) } else { g.make_angry(i, true) } }
+        g.passive(i, hit, g.lvl.mons[i].hp > 0, w is .Some(_), k.AT_WEAP)?
+    }
+}
+/// Cleaver sweeps through three squares.
+fn Game.cleave(mut g: Game, i: u64, t: i64) fails { Stop } {
+    let (ex, ey) = (g.lvl.mons[i].x - g.u.x, g.lvl.mons[i].y - g.u.y)
+    let d: i64 = 0
+    for j in 0..8i64 { if dx(j) == ex && dy(j) == ey { d = j } }
+    for j in [d, (d + 1) % 8, (d + 7) % 8] {
+        if g.mon_at(g.u.x + dx(j), g.u.y + dy(j)) is .Some(q) {
+            if q != i && (g.lvl.mons[q].peaceful || g.lvl.mons[q].tame > 0) { continue }
+            let die = g.rnd(20)
+            if t > die { let _ = g.strike(q, g.worn_i(k.W_WEP), die, false)? } else { g.miss_msg(q); g.wakeup(q, true) }
+            g.passive(q, t > die, g.lvl.mons[q].hp > 0, true, k.AT_WEAP)?
+        }
+    }
+}
+fn Game.miss_msg(mut g: Game, i: u64) {
+    let n = g.mon_nam(i)
+    g.say(.Dim, "You miss $n.")
+}
+/// What touching or hitting some monsters does back.
+pub fn Game.passive(mut g: Game, i: u64, hit: bool, alive: bool, armed_: bool, at_: i64) fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let t = mt(m)
+    let a = data.Attack { at: - 1, ad: 0, n: 0, d: 0 }
+    for j in 0..6u64 { if t.atk[j].at == k.AT_NONE && (t.atk[j].ad != 0 || t.atk[j].d > 0) { a = t.atk[j]; break } }
+    if a.at < 0 { return }
+    let lev = g.lvl.mons[i].lev
+    let dmg = if a.n > 0 { g.d(a.n, a.d) } else if a.d > 0 { g.d(lev + 1, a.d) } else { 0 }
+    let who = g.mon_nam(i)
+    let why = an(mname(m))
+    match a.ad {
+        k.AD_ACID => if hit && g.one(2) { if g.blind() { g.bad("You are splashed!") } else { g.bad("You are splashed by $who's acid!") }; if !g.resists(k.ACID_RES) { g.hit_physical(dmg, why)? }; if g.one(30) { g.erode_armor(3) }; if armed_ { if g.worn_i(k.W_WEP) is .Some(w) { if g.one(6) { let _ = g.erode(w, 3, false) } } } },
+        k.AD_STON => if hit && !armed_ && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) { g.bad("You touch $who."); g.petrify(why)?; return },
+        k.AD_RUST => if hit && !g.lvl.mons[i].cancelled { if g.worn_i(if armed_ { k.W_WEP } else { k.W_ARMG }) is .Some(w) { let _ = g.erode(w, 1, true) } },
+        k.AD_CORR => if hit && !g.lvl.mons[i].cancelled { if g.worn_i(if armed_ { k.W_WEP } else { k.W_ARMG }) is .Some(w) { let _ = g.erode(w, 3, true) } },
+        k.AD_MAGM => if !g.prop(k.ANTIMAGIC) { g.bad("You are hit by magic missiles appearing from thin air!"); g.hit_magical(dmg, why)? } else { g.pline("A hail of magic missiles narrowly misses you!") },
+        k.AD_ENCH => if hit && g.worn_i(k.W_WEP) is .Some(w) { if armed_ && g.inv[w].spe > - 5 && g.inv[w].is_weapon() && g.inv[w].art == 0 { g.inv[w].spe -= 1; g.bad("Your ${g.xname(g.inv[w])} seems less effective.") } },
+        _ => (),
+    }
+    if !alive || g.lvl.mons[i].cancelled || g.rn2(3) == 0 { return }
+    match a.ad {
+        k.AD_PLYS => if m == k.PM_FLOATING_EYE {
+            if g.blind() || !g.sees_mon(i) || g.lvl.mons[i].blind() { return }
+            if g.reflects() { g.pline("${cap(who)}'s gaze is reflected by your ${if g.worn_type(k.W_ARMS) == k.SHIELD_OF_REFLECTION { "shield" } else { "armor" }}."); return }
+            if g.free_action() { g.pline("You momentarily stiffen under $who's gaze!"); return }
+            g.alert("You are frozen by $who's gaze!")
+            let n = if g.acurr(k.A_WIS) > 12 || g.rn2(4) != 0 { dmg } else { 127 }
+            g.helpless_for(min(n, 127), "frozen by a monster's gaze", "You can move again.")
+        } else {
+            if g.free_action() { g.pline("You momentarily stiffen."); return }
+            g.alert("You are frozen by $who!")
+            g.helpless_for(min(dmg, 127), "frozen by a monster", "You can move again.")
+            g.exercise(k.A_DEX, false)
+        },
+        k.AD_COLD => if distmin(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) <= 1 {
+            if g.resists(k.COLD_RES) { g.pline("You feel a mild chill."); return }
+            g.bad("You are suddenly very cold!")
+            g.hit_physical(dmg, why)?
+            if g.lvl.mons[i].hp > 0 { g.lvl.mons[i].hp += dmg / 2; g.lvl.mons[i].hpmax = max(g.lvl.mons[i].hpmax, g.lvl.mons[i].hp); if g.lvl.mons[i].hpmax > (g.lvl.mons[i].lev + 1) * 8 { let _ = g.clone_mon(i) } }
+        },
+        k.AD_STUN => if hit && !g.lvl.mons[i].cancelled { let n = g.timeout(k.STUNNED) + dmg; g.stun(min(n, 100), false) },
+        k.AD_FIRE => if distmin(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) <= 1 { if g.resists(k.FIRE_RES) { g.pline("You feel mildly warm."); return }; g.bad("You are suddenly very hot!"); g.hit_physical(dmg, why)? },
+        k.AD_ELEC => { if g.resists(k.SHOCK_RES) { g.pline("You feel a mild tingle."); return }; g.bad("You are jolted with electricity!"); g.hit_physical(dmg, why)? }
+        _ => (),
+    }
+    let _ = at_
+}
+/// Splits a pudding or a mold in two.
+pub fn Game.clone_mon(mut g: Game, i: u64) -> bool {
+    if g.lvl.mons[i].hp <= 1 || g.vit[g.lvl.mons[i].num.to_u64()].gone != 0 { return false }
+    let (x, y, m) = (g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].num)
+    let Some(p) = g.near_spot(x, y, m) else { return false }
+    if distmin(p.x, p.y, x, y) > 2 { return false }
+    let h = g.lvl.mons[i].hp / 2
+    let n = g.lvl.mons[i].clone()
+    n.id = g.newid()
+    n.x = p.x; n.y = p.y
+    n.hp = h
+    n.hpmax = g.lvl.mons[i].hpmax
+    n.inv = []
+    n.cloned = true
+    n.trapped = false
+    g.lvl.mons[i].hp -= h
+    g.lvl.mons.push(move n)
+    true
+}
+pub fn Game.stone_mon(mut g: Game, i: u64, mine: bool) fails { Stop } {
+    if g.lvl.mons[i].resist_type(k.STONE_RES) { return }
+    if g.lvl.mons[i].num != k.PM_STONE_GOLEM && is_golem(g.lvl.mons[i].num) { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} turns to stone!") }; g.lvl.mons[i].num = k.PM_STONE_GOLEM; g.lvl.mons[i].hp = 100; g.lvl.mons[i].hpmax = 100; return }
+    if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} turns to stone.") } else if mine { g.pline("It turns to stone.") }
+    let (x, y, m) = (g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].num)
+    let xp = g.experience(i)
+    let inv = std.mem.replace(mut g.lvl.mons[i].inv, [])
+    let peace = g.lvl.mons[i].peaceful || g.lvl.mons[i].tame > 0
+    if !g.mon_dead(i) { return }
+    g.lvl.mons[i].hp = - 9999
+    let id = g.mkcorpse(k.STATUE, m, x, y)
+    if g.floor_by_id(id) is .Some(q) { while inv.len() > 0 { let o = take_at(mut inv, 0); put_in(mut g.lvl.objs[q], move o) } }
+    if mine { g.more_exp(xp, 0); if peace { g.adjalign(- 5); g.change_luck(- 5) } }
+}
+/// Turns the hero to stone at once.
+pub fn Game.petrify(mut g: Game, why: str) fails { Stop } {
+    if g.resists(k.STONE_RES) { return }
+    if g.poly() && g.form() == k.PM_STONE_GOLEM { return }
+    g.alert("You turn to stone...")
+    g.die(STONING, why)?
+}
+/// Pushes a monster away from (x, y).
+pub fn Game.hurtle_mon(mut g: Game, i: u64, x: i64, y: i64, n: i64) fails { Stop } {
+    let (ex, ey) = (sgn(g.lvl.mons[i].x - x), sgn(g.lvl.mons[i].y - y))
+    for _ in 0..n {
+        let (a, b) = (g.lvl.mons[i].x + ex, g.lvl.mons[i].y + ey)
+        if !g.goodpos(a, b, g.lvl.mons[i].num) { return }
+        g.put_mon(i, a, b)
+        g.mon_trap(i)?
+        if g.lvl.mons[i].hp <= 0 { return }
+    }
+}
+
+// ---- throwing ---------------------------------------------------------------------------
+
+/// Where a thrown thing ends up.
+struct Flight { x: i64, y: i64, hit: Option<u64> }
+/// Follows a line until something stops it. Bars, walls and shut doors do.
+pub fn Game.fly(g: Game, x0: i64, y0: i64, ddx: i64, ddy: i64, range: i64, stop_mon: bool) -> Flight {
+    let (x, y) = (x0, y0)
+    for _ in 0..range {
+        let (a, b) = (x + ddx, y + ddy)
+        if !isok(a, b) { break }
+        let t = g.typ(a, b)
+        if t < k.POOL || g.door_shut(a, b) || t == k.LAVAWALL { break }
+        if ddx != 0 && ddy != 0 && (g.door_open(a, b) || g.door_open(x, y)) { break }
+        x = a; y = b
+        if stop_mon { if g.mon_at(x, y) is .Some(i) { if g.lvl.mons[i].id != g.u.steed { return Flight { x, y, hit: .Some(i) } } } }
+        if t == k.IRONBARS && range > 1 && (x + y) % 3 != 0 { break }
+        if t == k.SINK { break }
+    }
+    Flight { x, y, hit: .None }
+}
+/// The hero throws (or fires) `n` of a stack in a direction.
+pub fn Game.throw_it(mut g: Game, i: u64, n: i64, ddx0: i64, ddy0: i64, dz0: i64) fails { Stop } {
+    let dz = dz0
+    g.did_move = true
+    if g.inv[i].worn & (W_ARMOR | k.W_ACCESSORY) != 0 { g.pline("You cannot throw something you are wearing."); g.did_move = false; return }
+    if g.inv[i].otyp == k.CORPSE && g.inv[i].mnum >= 0 && touch_petrifies(g.inv[i].mnum) && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) { g.bad("You throw ${g.tname(g.inv[i])} with your bare ${g.part("hand")}s."); g.petrify("a cockatrice corpse")?; return }
+    if g.inv[i].worn & k.W_WEP != 0 && g.inv[i].cursed && g.inv[i].is_weapon() && g.inv[i].t().sub > 0 && !g.inv[i].is_missile() { g.pline("You cannot throw ${g.tname(g.inv[i])}; it is stuck to your ${g.part("hand")}!"); g.inv[i].bknown = true; return }
+    g.exercise(k.A_STR, true)
+    let (ddx, ddy) = (ddx0, ddy0)
+    if (g.confused() || g.stunned()) && (g.stunned() || g.rn2(5) == 0) { let r = g.rn2(8); ddx = dx(r); ddy = dy(r); dz = 0 }
+    let shots = g.volley(i, n)
+    let label = g.inv[i].id
+    for _ in 0..shots {
+        let Some(j) = g.inv_by_id(label) else { break }
+        let o = g.take_some(j, 1)
+        o.thrown = true
+        g.throw_one(move o, ddx, ddy, dz)?
+    }
+}
+/// How many missiles leave at once.
+fn Game.volley(mut g: Game, i: u64, want: i64) -> i64 {
+    let o = g.inv[i].clone()
+    if !(o.is_ammo() || o.is_missile() || o.cls == k.WEAPON_CLASS && o.t().sub.abs() <= k.P_KNIFE) || g.confused() || g.stunned() || o.quan <= 1 { return 1 }
+    let m: i64 = 1
+    let sk = weapon_skill(o)
+    let w = g.worn_i(k.W_WEP)
+    let paired = if w is .Some(q) { ammo_for(o, g.inv[q]) } else { false }
+    if o.is_ammo() && !paired { return 1 }
+    let weak = g.is_role(k.PM_WIZARD) || g.is_role(k.PM_CLERIC) || g.is_role(k.PM_HEALER) || g.is_role(k.PM_TOURIST) || g.is_role(k.PM_MONK)
+    if g.skill(sk) >= k.P_EXPERT { m += 1 }
+    if g.skill(sk) >= k.P_SKILLED && !weak { m += 1 }
+    if g.is_role(k.PM_CAVE_DWELLER) && (sk == k.P_SLING || sk == k.P_SPEAR) || g.is_role(k.PM_MONK) && sk == k.P_SHURIKEN || g.is_role(k.PM_RANGER) && sk != k.P_DAGGER || g.is_role(k.PM_ROGUE) && sk == k.P_DAGGER { m += 1 }
+    if g.is_role(k.PM_SAMURAI) && (sk == k.P_SHURIKEN || o.otyp == k.YA && g.worn_type(k.W_WEP) == k.YUMI) { m += 1 }
+    if g.is_race(k.PM_ELF) && o.otyp == k.ELVEN_ARROW && g.worn_type(k.W_WEP) == k.ELVEN_BOW || g.is_race(k.PM_ORC) && o.otyp == k.ORCISH_ARROW && g.worn_type(k.W_WEP) == k.ORCISH_BOW || g.is_race(k.PM_GNOME) && sk == k.P_CROSSBOW { m += 1 }
+    m = g.rnd(m)
+    if want > 0 { m = min(m, want) }
+    min(m, o.quan)
+}
+fn Game.throw_one(mut g: Game, move o: Obj, ddx0: i64, ddy0: i64, dz: i64) fails { Stop } {
+    let (ddx, ddy) = (ddx0, ddy0)
+    let name = g.tname(o)
+    if (o.cursed || o.greased) && (ddx != 0 || ddy != 0) && g.one(7) {
+        g.pline("$name ${o.v("slip")} as you throw it!".replace("the ", "The "))
+        let r = g.rn2(8); ddx = dx(r); ddy = dy(r)
+    }
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { g.pline("${cap(name)} ${o.v("disappear")} into ${s_suffix(g.mon_nam(i))} interior."); mon_take(mut g.lvl.mons[i], move o) }; return }
+    if dz != 0 {
+        if dz < 0 {
+            if g.at_air() || g.u.underwater { g.pline("${cap(name)} ${o.v("vanish")}."); return }
+            g.pline("${cap(name)} ${o.v("hit")} the ceiling, then ${o.v("fall")} back on top of your ${g.part("head")}.")
+            if o.cls == k.POTION_CLASS { g.potion_breaks(move o, g.u.x, g.u.y, true)?; return }
+            let d = g.dmgval(o, g.form())
+            if d == 0 { d = min(o.weight() / 100, 6) }
+            if g.worn_type(k.W_ARMH) != 0 && g.worn_i(k.W_ARMH) is .Some(h) { if g.inv[h].is_metal() { g.pline("Fortunately, you are wearing a hard helmet."); d = min(d, 2) } }
+            if o.otyp == k.CORPSE && o.mnum >= 0 && touch_petrifies(o.mnum) && !g.wears(k.W_ARMH) { g.petrify("a falling cockatrice corpse")? }
+            g.land(move o, g.u.x, g.u.y)?
+            g.losehp(d, "a falling object")?
+        } else { g.land(move o, g.u.x, g.u.y)? }
+        return
+    }
+    let w = g.worn_i(k.W_WEP)
+    let paired = if w is .Some(q) { ammo_for(o, g.inv[q]) } else { false }
+    let range = max((g.str25() / 2) - o.weight() / 40, 1)
+    if o.otyp == k.BOULDER { range = 20 }
+    if o.is_ammo() { if paired { range += 1; if w is .Some(q) { if g.inv[q].t().sub == k.P_CROSSBOW && !g.is_race(k.PM_GNOME) { range = 10 } } } else if o.cls != k.GEM_CLASS { range /= 2 } }
+    if g.at_air() || g.levitating() { range = max(range - 1, 1) }
+    if g.u.underwater { range = 1 }
+    if o.otyp == k.BOOMERANG && !g.u.underwater { g.boomerang(move o, ddx, ddy)?; return }
+    if o.art == k.ART_MJOLLNIR && g.is_role(k.PM_VALKYRIE) && g.acurr(k.A_STR) >= 125 {
+        let f = g.fly(g.u.x, g.u.y, ddx, ddy, range, true)
+        if f.hit is .Some(i) { let _ = g.missile_hit(i, mut o, paired)? }
+        if g.rn2(100) != 0 { g.pline("Mjollnir returns to your hand!"); let j = g.addinv(move o); if !g.wears(k.W_WEP) { g.inv[j].worn = k.W_WEP; g.update_worn() } } else { g.pline("Mjollnir fails to return!"); g.land(move o, f.x, f.y)? }
+        return
+    }
+    let (x, y) = (g.u.x, g.u.y)
+    let left = range
+    while left > 0 {
+        let f = g.fly(x, y, ddx, ddy, left, true)
+        left -= distmin(x, y, f.x, f.y)
+        x = f.x; y = f.y
+        let Some(i) = f.hit else { break }
+        if o.otyp == k.GOLD_PIECE || o.cls == k.COIN_CLASS { if g.gold_hits(i, o) { return } }
+        if g.lvl.mons[i].shk is .Some(_) && o.is_pick() && g.lvl.mons[i].peaceful { g.pline("${g.Mon_nam(i)} snatches up ${g.tname(o)}."); mon_take(mut g.lvl.mons[i], move o); return }
+        if o.cls == k.GEM_CLASS && mt(g.lvl.mons[i].num).sym == k.S_UNICORN && !paired { if g.gem_to_unicorn(i, o) { mon_take(mut g.lvl.mons[i], move o); let _ = g.rloc(i); return } }
+        let hit = g.missile_hit(i, mut o, paired)?
+        if hit {
+            if o.quan <= 0 { return }
+            let breaks = o.is_ammo() || o.is_missile() || o.otyp == k.DART
+            if breaks && o.cls != k.GEM_CLASS {
+                let gone = g.rn2(3) != 0
+                if o.blessed && g.rnl(4) == 0 || o.t().magic { gone = false }
+                if gone { g.bill_lost(o); return }
+            }
+            break
+        }
+        if left <= 0 { break }
+        if g.lvl.mons[i].hp > 0 && g.u.steed != g.lvl.mons[i].id { continue }
+    }
+    g.land(move o, x, y)?
+}
+/// Rolls whether a thrown thing hits a monster, and what it does. `o.quan` 0 means it is gone.
+fn Game.missile_hit(mut g: Game, i: u64, mut o: Obj, paired: bool) -> bool fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let r = - 1 + g.luck() + g.lvl.mons[i].ac() + g.u.hitinc + (if g.poly() { g.body().lvl } else { g.u.level })
+    let dex = g.acurr(k.A_DEX)
+    r += if dex < 4 { - 3 } else if dex < 6 { - 2 } else if dex < 8 { - 1 } else if dex >= 14 { dex - 14 } else { 0 }
+    r += mt(m).siz - k.MZ_MEDIUM
+    if g.lvl.mons[i].sleeping { r += 2 }
+    if !g.lvl.mons[i].can_move() { r += 4 }
+    if g.is_race(k.PM_ELF) && f2(m, k.M2_ORC) { r += 1 }
+    let who = g.mon_nam(i)
+    let name = g.tname(o)
+    if o.cls == k.POTION_CLASS && (g.confused() || g.rnd(25) < 25) && r > - 20 { g.wakeup(i, true); let q = std.mem.replace(mut o, Obj { quan: 0 }); g.potion_hits(i, move q)?; return true }
+    if befriend(o, m) || g.lvl.mons[i].tame > 0 && dogfood_ok(g.lvl.mons[i], o) { let q = std.mem.replace(mut o, Obj { quan: 0 }); if g.tame_with_food(i, move q)? { return true }; o.quan = 1; return true }
+    let weaponlike = o.is_weapon() || o.cls == k.GEM_CLASS || o.cls == k.WEAPON_CLASS
+    let die = g.rnd(20)
+    let dmg: i64 = 0
+    let sk = weapon_skill(o)
+    if weaponlike {
+        r += g.hitval(o, m, x, y)
+        if o.is_ammo() { if !paired { r -= 4 } else { if g.worn_i(k.W_WEP) is .Some(q) { r += g.inv[q].spe - max(g.inv[q].ero, g.inv[q].ero2); r += match g.skill(g.inv[q].t().sub) { 0 | 1 => - 4, 2 => 0, 3 => 2, _ => 3 }; if g.inv[q].art > 0 { let a = arti(g.inv[q].art); if a.attk.n > 0 { r += g.rnd(a.attk.n) } }; if g.is_role(k.PM_SAMURAI) && o.otyp == k.YA && g.inv[q].otyp == k.YUMI || g.is_race(k.PM_ELF) && o.otyp == k.ELVEN_ARROW && g.inv[q].otyp == k.ELVEN_BOW { r += 1 } } } }
+        else { if o.is_missile() || sk == k.P_DAGGER || sk == k.P_SPEAR || sk == k.P_KNIFE { r += 2 } else if o.cls == k.WEAPON_CLASS && o.t().sub > 0 { r -= 5 }; r += g.skill_hit(.Some(sk), false) }
+        if r < die { g.wake_miss(i, name); return false }
+        if o.is_ammo() && !paired { dmg = g.rnd(2) } else { dmg = g.dmgval(o, m) }
+        if paired {
+            if g.worn_i(k.W_WEP) is .Some(q) {
+                if g.inv[q].art > 0 && dmg > 0 { let a = arti(g.inv[q].art); if spec_applies(a, m) && a.attk.d > 0 { dmg += g.rnd(a.attk.d) } }
+                if g.is_role(k.PM_SAMURAI) && o.otyp == k.YA && g.inv[q].otyp == k.YUMI || g.is_race(k.PM_ELF) && o.otyp == k.ELVEN_ARROW && g.inv[q].otyp == k.ELVEN_BOW { dmg += 1 }
+                let s = g.inv[q].t().sub
+                dmg += match g.skill(s) { 0 | 1 => - 2, 2 => 0, 3 => 1, _ => 2 }
+                g.practice(s, 1)
+                if s == k.P_SLING { dmg += g.str_dam() }
+            }
+        } else if !o.is_ammo() { dmg += g.str_dam() + g.skill_dam(.Some(sk), false); g.practice(sk, if o.is_missile() || sk == k.P_DAGGER { 2 } else { 1 }) }
+        dmg += g.u.daminc
+        if o.art > 0 { let _ = g.artifact_hit(i, o.art, mut dmg, die) }
+        if o.poisoned && !g.lvl.mons[i].resist_type(k.POISON_RES) { if g.is_role(k.PM_SAMURAI) || g.u.align > 0 { g.adjalign(- 1) }; if g.rn2(30) == 0 { g.good("The poison was deadly..."); g.wakeup(i, true); g.killed(i, true)?; return true }; dmg += g.rnd(6) }
+        dmg = max(dmg, 1)
+    } else {
+        if r < die { g.wake_miss(i, name); return false }
+        match o.otyp {
+            k.EGG => { g.pline("Splat! The egg hits $who."); let em = o.mnum; o.quan = 0; g.wakeup(i, true); if em >= 0 && touch_petrifies(em) { g.stone_mon(i, true)? }; return true }
+            k.CREAM_PIE | k.BLINDING_VENOM => { g.pline("${cap(name)} splashes over ${s_suffix(who)} face!"); o.quan = 0; g.wakeup(i, true); if !f1(m, k.M1_NOEYES) { g.lvl.mons[i].blinded = min(g.lvl.mons[i].blinded + g.rn1(25, 21), 127) }; return true }
+            k.CORPSE => { if o.mnum >= 0 && touch_petrifies(o.mnum) { g.wakeup(i, true); g.stone_mon(i, true)?; return true }; dmg = 1 }
+            k.HEAVY_IRON_BALL | k.BOULDER => { dmg = g.dmgval(o, m); g.practice(0, 0) }
+            _ => { let n = (o.weight() + 99) / 100; dmg = if n <= 1 { 1 } else { min(g.rnd(n), 6) }; if o.t().mat == k.VEGGY || o.t().mat == k.PAPER { dmg = 0 } }
+        }
+        if dmg > 0 { dmg = max(dmg + g.str_dam() + g.u.daminc, 1) }
+    }
+    g.exercise(k.A_DEX, true)
+    g.wakeup(i, true)
+    g.lvl.mons[i].hp -= dmg
+    g.pline("${cap(name)} ${o.v("hit")} $who${if dmg > 15 { "!" } else { "." }}")
+    if o.t().mat == k.SILVER && hates_silver(m) { g.pline("The silver sears ${s_suffix(who)} flesh!") }
+    if g.lvl.mons[i].hp < 1 { g.killed(i, false)? } else if g.lvl.mons[i].tame > 0 { g.abuse_pet(i) }
+    true
+}
+fn Game.wake_miss(mut g: Game, i: u64, name: str) { if g.sees_mon(i) { g.say(.Dim, "${cap(name)} ${if name.ends_with("s") && !name.ends_with("ss") { "miss" } else { "misses" }} ${g.mon_nam(i)}.") } else { g.say(.Dim, "${cap(name)} misses it.") }; if g.rn2(3) != 0 { g.wakeup(i, true) } }
+fn Game.boomerang(mut g: Game, move o: Obj, ddx: i64, ddy: i64) fails { Stop } {
+    let d: i64 = 0
+    for j in 0..8i64 { if dx(j) == ddx && dy(j) == ddy { d = j } }
+    let (x, y) = (g.u.x, g.u.y)
+    for c in 0..10i64 {
+        d = d % 8
+        let (a, b) = (x + dx(d), y + dy(d))
+        if !isok(a, b) || !space_pos(g.typ(a, b)) && !g.is_door(a, b) || g.door_shut(a, b) { g.land(move o, x, y)?; return }
+        x = a; y = b
+        if g.mon_at(x, y) is .Some(i) { if g.missile_hit(i, mut o, false)? { g.land(move o, x, y)?; return } }
+        if x == g.u.x && y == g.u.y {
+            if g.rnd(20) >= 10 + g.u.level || g.stunned() { g.bad("The boomerang hits you!"); let n = g.rnd(o.t().sdam); g.land(move o, x, y)?; g.hit_physical(n, "a boomerang")?; return }
+            g.good("You skillfully catch the boomerang.")
+            let _ = g.addinv(move o)
+            return
+        }
+        if c % 5 != 0 { d += 1 }
+    }
+    g.land(move o, x, y)?
+}
+/// A thrown or dropped thing comes to rest; fragile ones break.
+pub fn Game.land(mut g: Game, move o: Obj, x: i64, y: i64) fails { Stop } {
+    let brittle = o.cls == k.POTION_CLASS || o.otyp == k.EXPENSIVE_CAMERA || o.otyp == k.EGG || o.otyp == k.CREAM_PIE || o.otyp == k.MELON || o.otyp == k.ACID_VENOM || o.otyp == k.BLINDING_VENOM || o.t().mat == k.GLASS && o.cls != k.GEM_CLASS && o.cls != k.ARMOR_CLASS
+    if brittle && o.art == 0 && g.rn2(100) != 0 && o.thrown {
+        let n = g.tname(o)
+        if o.cls == k.POTION_CLASS { g.pline("${cap(n)} shatters."); g.potion_breaks(move o, x, y, false)?; return }
+        if o.otyp == k.EGG || o.otyp == k.CREAM_PIE || o.otyp == k.MELON { g.pline("Splat!") } else if o.cls != k.VENOM_CLASS { g.pline("${cap(n)} shatters into a thousand pieces!"); if o.otyp == k.MIRROR { g.change_luck(- 2) } }
+        g.bill_lost(o)
+        return
+    }
+    o.thrown = false
+    g.drop_at(move o, x, y)
+}
+/// Puts something down, minding water, lava, pits and altars.
+pub fn Game.drop_at(mut g: Game, move o: Obj, x: i64, y: i64) {
+    if g.is_lava(x, y) && (o.flammable() || o.cls == k.SCROLL_CLASS || o.cls == k.SPBOOK_CLASS) && !o.proof && o.art == 0 { if g.cansee(x, y) { g.pline("${cap(g.tname(o))} ${o.v("burn")} up in the lava.") }; return }
+    if g.trap_at(x, y) is .Some(t) {
+        if is_hole(g.lvl.traps[t].kind) && o.otyp != k.BOULDER && !g.making() {
+            if g.cansee(x, y) { g.pline("${cap(g.tname(o))} ${o.v("fall")} through...") }
+            let to = g.lvl.traps[t].dst
+            if to.dlev > 0 { g.migrants.push(Migrant { to, how: 0, when: g.moves, obj: .Some(move o) }); return }
+        }
+    }
+    if o.otyp == k.BOULDER { if g.boulder_fills(x, y) { return } }
+    g.shop_sees_drop(mut o, x, y)
+    g.place(move o, x, y)
+}
+/// A boulder that lands in water, lava or a pit fills it.
+pub fn Game.boulder_fills(mut g: Game, x: i64, y: i64) -> bool {
+    if g.is_liquid(x, y) {
+        let lava = g.is_lava(x, y)
+        let fills = g.rn2(10) != 0
+        if fills { let t = g.typ(x, y); if t == k.DRAWBRIDGE_UP { g.set_flags(x, y, g.flags(x, y) & ~k.DB_UNDER | k.DB_FLOOR) } else { g.set_typ(x, y, k.ROOM); g.set_flags(x, y, 0) } }
+        if g.cansee(x, y) { g.pline(if fills { "The boulder fills ${if lava { "a pool of lava" } else { "a pool" }}." } else { "The boulder sinks without a trace!" }) } else { g.hear("a splash.") }
+        return true
+    }
+    let kd = g.trap_kind(x, y)
+    if is_pit(kd) || is_hole(kd) {
+        if g.cansee(x, y) { g.pline("The boulder ${if is_pit(kd) { "fills a pit" } else { "plugs a hole" }}.") }
+        g.del_trap(x, y)
+        g.vision_stale = true
+        return true
+    }
+    false
+}
+fn Game.gem_to_unicorn(mut g: Game, i: u64, o: Obj) -> bool {
+    if g.lvl.mons[i].sleeping || !g.lvl.mons[i].can_move() { return false }
+    let same = sgn(mt(g.lvl.mons[i].num).aln) == sgn(g.u.align)
+    let real = o.t().mat != k.GLASS && o.otyp < k.LUCKSTONE
+    let known = g.knows(o.otyp)
+    let n = g.Mon_nam(i)
+    g.lvl.mons[i].flee = false
+    if known { if real { if same { g.good("$n graciously accepts your gift."); g.change_luck(5) } else { g.good("$n graciously accepts your gift."); let r = g.rn2(7) - 3; g.change_luck(r) } } else { g.pline("$n graciously accepts your gift.") } }
+    else if o.name.len() > 0 || g.info[o.otyp.to_u64()].called.len() > 0 { if real { g.good("$n gratefully accepts your gift."); g.change_luck(if same { 2 } else { g.rn2(3) - 1 }) } else { g.pline("$n accepts your gift.") } }
+    else if real { g.good("$n gratefully accepts your gift."); g.change_luck(if same { 1 } else { g.rn2(3) - 1 }) } else { g.pline("$n accepts your gift.") }
+    if o.cls == k.GEM_CLASS && o.otyp >= k.LUCKSTONE { return false }
+    true
+}
+fn Game.gold_hits(mut g: Game, i: u64, o: Obj) -> bool {
+    if !f2(g.lvl.mons[i].num, k.M2_GREEDY) && g.lvl.mons[i].shk is .None && g.lvl.mons[i].priest is .None && !g.lvl.mons[i].guard { return false }
+    let n = g.Mon_nam(i)
+    g.lvl.mons[i].sleeping = false
+    g.pline("$n catches the gold.")
+    let v = o.quan
+    if g.lvl.mons[i].shk is .Some(_) { g.shk_paid(i, v) } else { mon_take(mut g.lvl.mons[i], o.clone()); if f2(g.lvl.mons[i].num, k.M2_MERC) && !g.lvl.mons[i].peaceful { let need: i64 = match g.lvl.mons[i].num { k.PM_SOLDIER => 100, k.PM_SERGEANT => 250, k.PM_LIEUTENANT => 500, k.PM_CAPTAIN => 750, _ => 300 }; if v > need + g.u.level * g.rn2(5) + g.gold() / 10 { g.lvl.mons[i].peaceful = true; g.good("$n says: \"That should do. Now beat it!\"") } else { g.pline("$n says: \"That's not enough, coward!\"") } } }
+    true
+}
+
+// ---- polymorphed hero -------------------------------------------------------------------
+
+/// Attacks with the claws, teeth and worse of the hero's present form.
+fn Game.poly_attack(mut g: Game, i: u64) fails { Stop } {
+    let f = g.body()
+    let n = g.to_hit(i)
+    for j in 0..6u64 {
+        let a = f.atk[j]
+        if g.lvl.mons[i].hp <= 0 || !g.poly() { break }
+        match a.at {
+            k.AT_WEAP => { let w = g.worn_i(k.W_WEP); let die = g.rnd(20); let t = n; if w is .Some(q) { let o = g.inv[q].clone(); t += g.hitval(o, g.lvl.mons[i].num, 0, 0) }; if t > die { let _ = g.strike(i, w, die, false)? } else { g.miss_msg(i) }; g.passive(i, t > die, g.lvl.mons[i].hp > 0, w is .Some(_), k.AT_WEAP)? }
+            k.AT_CLAW | k.AT_KICK | k.AT_BITE | k.AT_STNG | k.AT_TUCH | k.AT_BUTT | k.AT_TENT | k.AT_HUGS | k.AT_ENGL => {
+                if a.at == k.AT_HUGS && j < 2 { continue }
+                let die = g.rnd(20 + j.to_i64())
+                if n <= die { g.miss_msg(i); continue }
+                let who = g.mon_nam(i)
+                g.pline("You ${match a.at { k.AT_BITE => "bite", k.AT_KICK => "kick", k.AT_STNG => "sting", k.AT_BUTT => "butt", k.AT_TUCH => "touch", k.AT_HUGS => "crush", k.AT_ENGL => "engulf", k.AT_TENT => "suck", _ => "hit" }} $who.")
+                g.wakeup(i, true)
+                if touch_petrifies(g.lvl.mons[i].num) && !g.resists(k.STONE_RES) { g.petrify(an(mname(g.lvl.mons[i].num)))?; return }
+                g.poly_damage(i, a)?
+                if g.lvl.mons[i].hp > 0 { g.passive(i, true, true, false, a.at)? }
+            }
+            _ => (),
+        }
+    }
+}
+fn Game.poly_damage(mut g: Game, i: u64, a: data.Attack) fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let d = g.d(if a.n > 0 { a.n } else { g.body().lvl / 2 + 1 }, max(a.d, 1)) + g.u.daminc
+    let can = !g.lvl.mons[i].magic_resistant() || g.one(3)
+    match a.ad {
+        k.AD_FIRE => if g.lvl.mons[i].resist_type(k.FIRE_RES) { d = 0 },
+        k.AD_COLD => if g.lvl.mons[i].resist_type(k.COLD_RES) { d = 0 },
+        k.AD_ELEC => if g.lvl.mons[i].resist_type(k.SHOCK_RES) { d = 0 },
+        k.AD_ACID => if g.lvl.mons[i].resist_type(k.ACID_RES) { d = 0 },
+        k.AD_STON => { g.stone_mon(i, true)?; return }
+        k.AD_SLEE => if can && !g.lvl.mons[i].resist_type(k.SLEEP_RES) { g.lvl.mons[i].frozen = max(g.lvl.mons[i].frozen, g.rnd(10)) },
+        k.AD_PLYS => if can { g.lvl.mons[i].frozen = max(g.lvl.mons[i].frozen, g.rnd(10)) },
+        k.AD_STUN => g.lvl.mons[i].stun = true,
+        k.AD_BLND => g.lvl.mons[i].blinded = min(g.lvl.mons[i].blinded + d, 127),
+        k.AD_CONF => g.lvl.mons[i].conf = true,
+        k.AD_DRLI => if can && !g.lvl.mons[i].resist_type(k.DRAIN_RES) { let n = g.d(2, 6); g.lvl.mons[i].hpmax = max(g.lvl.mons[i].hpmax - n, 1); if g.lvl.mons[i].lev == 0 { d = g.lvl.mons[i].hp } else { g.lvl.mons[i].lev -= 1 }; d += n; g.pline("${g.Mon_nam(i)} suddenly seems weaker!") },
+        k.AD_DRST | k.AD_DRDX | k.AD_DRCO => if can && !g.lvl.mons[i].resist_type(k.POISON_RES) { if g.one(8) { if g.one(10) { d = g.lvl.mons[i].hp } else { d += g.rn1(10, 6) } } },
+        k.AD_SLOW => if can { g.lvl.mons[i].speed = 1 },
+        k.AD_DRIN => if f1(m, k.M1_NOHEAD) { d = 0 } else { g.good("You eat ${s_suffix(g.mon_nam(i))} brain!"); g.u.hunger += g.rnd(60); d += g.rnd(10) },
+        k.AD_SGLD => { let v: Vec<Obj> = []; let all = std.mem.replace(mut g.lvl.mons[i].inv, []); while all.len() > 0 { let o = take_at(mut all, 0); if o.cls == k.COIN_CLASS { v.push(move o) } else { g.lvl.mons[i].inv.push(move o) } }; while v.len() > 0 { let o = take_at(mut v, 0); g.good("Your purse feels heavier."); let _ = g.addinv(move o) }; d = 0 }
+        k.AD_SITM | k.AD_SEDU => if g.lvl.mons[i].inv.len() > 0 { let o = take_at(mut g.lvl.mons[i].inv, 0); g.pline("You steal ${g.aname(o)}."); g.hand_over(move o, "") },
+        k.AD_DGST => if !is_rider(m) && !unique(m) { g.good("You totally digest ${g.mon_nam(i)}."); g.u.hunger += mt(m).nut / 2; g.lvl.mons[i].hp = 0; g.killed(i, true)?; return },
+        k.AD_RUST => if m == k.PM_IRON_GOLEM { d = g.lvl.mons[i].hp },
+        _ => (),
+    }
+    g.lvl.mons[i].hp -= d
+    if g.lvl.mons[i].hp < 1 { g.killed(i, false)? }
+}

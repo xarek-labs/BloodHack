@@ -1,0 +1,180 @@
+/// Changing shape. After NetHack's polyself.c; a modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+/// Dragon scales that have become the hero's own skin.
+pub const W_SKIN: i64 = 0x40000000
+
+fn poly_ok(m: i64) -> bool { !f2(m, k.M2_NOPOLY) && !unique(m) && !is_rider(m) }
+/// The dragon whose scales these are, or -1.
+pub fn scales_dragon(otyp: i64) -> i64 {
+    if otyp >= k.GRAY_DRAGON_SCALE_MAIL && otyp <= k.YELLOW_DRAGON_SCALE_MAIL { k.PM_GRAY_DRAGON + otyp - k.GRAY_DRAGON_SCALE_MAIL }
+    else if otyp >= k.GRAY_DRAGON_SCALES && otyp <= k.YELLOW_DRAGON_SCALES { k.PM_GRAY_DRAGON + otyp - k.GRAY_DRAGON_SCALES }
+    else { - 1 }
+}
+/// The hero polymorphs: into `want` if given, else by choice or at random.
+pub fn Game.polyself(mut g: Game, want: i64) fails { Stop } {
+    if g.prop(k.UNCHANGING) { g.pline("You fail to transform!"); return }
+    let scales = scales_dragon(g.worn_type(k.W_ARM))
+    let control = g.prop(k.POLYMORPH_CONTROL) && !g.stunned() && !g.helpless()
+    let vamp = is_vampire(g.form())
+    let were = g.u.lycan >= 0
+    if want >= 0 { g.become(want, true)?; return }
+    if !g.prop(k.POLYMORPH_CONTROL) && scales < 0 && !were && !vamp && g.rn2(20) > g.acurr(k.A_CON) {
+        g.bad("You shudder for a moment.")
+        g.losehp(g.rnd(30), "system shock")?
+        g.exercise(k.A_CON, false)
+        return
+    }
+    let m: i64 = - 1
+    if control {
+        for t in 0..5i64 {
+            let s = g.getlin("Become what kind of monster? (type the name)")?
+            let q = s.trim()
+            if q.len() == 0 || q == "*" || q == "random" { break }
+            m = g.name_to_mon(q)
+            if m < 0 { g.pline("I've never heard of such monsters.") }
+            else if were && (m == g.u.lycan || m == were_partner(g.u.lycan)) { m = g.u.lycan; break }
+            else if !poly_ok(m) && m != k.PM_HUMAN && m != g.role().mnum && m != g.race().mnum { g.pline("You can't polymorph into ${if unique(m) { mname(m) } else { an(mname(m)) }}."); m = - 1 }
+            else { break }
+            if t == 4 { g.pline("That's enough tries!") }
+        }
+        if scales >= 0 && (m < 0 || m == scales) { g.merge_scales(scales)?; return }
+    } else if scales >= 0 { g.merge_scales(scales)?; return }
+    else if were { if g.poly() && g.form() == g.u.lycan { g.new_man()?; return }; g.become(g.u.lycan, true)?; return }
+    else if vamp { g.become(if g.one(10) { k.PM_WOLF } else if g.one(4) { k.PM_FOG_CLOUD } else { k.PM_VAMPIRE_BAT }, true)?; return }
+    if m < 0 { for _ in 0..200 { let q = g.rn2(k.SPECIAL_PM); if poly_ok(q) && q != k.PM_HUMAN && q != k.PM_ELF && q != k.PM_ORC && q != k.PM_GIANT { m = q; break } } }
+    if m < 0 || !poly_ok(m) || !control && g.one(5) || m == g.race().mnum || m == k.PM_HUMAN || m == g.role().mnum { g.new_man()? } else { g.become(m, true)? }
+}
+fn Game.merge_scales(mut g: Game, m: i64) fails { Stop } {
+    if g.vit[m.to_u64()].gone & k.G_GENOD != 0 { g.pline("You feel rather ${mname(m)}-ish."); return }
+    if g.worn_i(k.W_ARM) is .Some(q) {
+        if g.inv[q].otyp <= k.YELLOW_DRAGON_SCALE_MAIL { g.pline("Your ${g.xname(g.inv[q])} reverts to scales as you merge with them."); g.inv[q].otyp += k.GRAY_DRAGON_SCALES - k.GRAY_DRAGON_SCALE_MAIL; g.inv[q].dknown = true } else { g.pline("You merge with your scaly armor.") }
+        g.inv[q].worn = W_SKIN
+    }
+    g.update_worn()
+    g.become(m, true)?
+}
+/// Takes on another monster's shape.
+pub fn Game.become(mut g: Game, m0: i64, may_swap: bool) fails { Stop } {
+    let m = m0
+    if g.vit[m.to_u64()].gone & k.G_GENOD != 0 { g.pline("You feel rather ${mname(m)}-ish."); g.exercise(k.A_WIS, true); return }
+    g.u.conduct[C_POLYSELF] += 1
+    g.exercise(k.A_CON, false)
+    g.exercise(k.A_WIS, true)
+    let was_blind = g.blind()
+    let same = g.poly() && g.form() == m
+    let swap = f2(m, k.M2_MALE) && g.u.female || f2(m, k.M2_FEMALE) && !g.u.female || !f2(m, k.M2_NEUTER) && m != g.u.lycan && may_swap && g.one(10)
+    if swap { g.u.female = !g.u.female }
+    if g.timeout(k.STONED) > 0 && is_golem(m) { m = k.PM_STONE_GOLEM; g.make_stoned(0, "You turn to stone!", "") }
+    g.alert("You ${if same { "feel like" } else { "turn into" }} ${an("${if same { "new " } else { "" }}${if swap && !f2(m, k.M2_MALE) && !f2(m, k.M2_FEMALE) { if g.u.female { "female " } else { "male " } } else { "" }}${mname_sex(m, g.u.female)}")}!")
+    g.u.poly = m
+    g.u.mtime = g.rn1(500, 500)
+    let l = mt(m).lvl
+    g.u.mhmax = if mt(m).sym == k.S_DRAGON && m >= k.PM_GRAY_DRAGON { if g.at_endgame() { 8 * l } else { 4 * l + g.d(l, 4) } } else if is_golem(m) { golem_hp(m) } else if l == 0 { g.rnd(4) } else { g.d(l, 8) }
+    g.u.mh = g.u.mhmax
+    if g.u.level < l { g.u.mtime = max(g.u.mtime * g.u.level / l, 1) }
+    if g.timeout(k.STONED) > 0 && g.resists(k.STONE_RES) { g.make_stoned(0, "You no longer seem to be petrifying.", "") }
+    if g.timeout(k.SICK) > 0 && g.resists(k.SICK_RES) { g.make_sick(0, "", false) }
+    if g.timeout(k.SLIMED) > 0 && (m == k.PM_GREEN_SLIME || m == k.PM_FIRE_ELEMENTAL || m == k.PM_FIRE_VORTEX || m == k.PM_SALAMANDER || m == k.PM_FLAMING_SPHERE) { g.make_slimed(0, "The slime burns away!") }
+    g.shed_armor(m)?
+    if g.u.poly != m { return }
+    if g.worn_i(k.W_WEP) is .Some(w) { if (nohands(m) || tiny(m)) && !armed(m) { if !(g.inv[w].cursed && g.inv[w].is_weapon()) { g.pline("You find you must drop your weapon!"); let o = g.take_inv(w); g.drop_at(move o, g.u.x, g.u.y) } } }
+    if was_blind && !g.blind() { g.pline("You can see again.") }
+    if g.u.swallowed { if mt(m).siz >= k.MZ_HUGE || is_whirly(m) { if g.mon_i(g.u.stuck) is .Some(i) { g.pline("${g.Mon_nam(i)} can no longer contain you."); g.expel(i) } } }
+    else if g.u.stuck != 0 && (f1(m, k.M1_UNSOLID) || is_whirly(m)) { if g.mon_i(g.u.stuck) is .Some(i) { g.pline("${g.Mon_nam(i)} loses its grip on you.") }; g.u.stuck = 0 }
+    if g.u.steed != 0 && (!humanoid(m) || tiny(m) || mt(m).siz >= k.MZ_LARGE) { g.dismount(3)?; if g.u.poly != m { return } }
+    if g.u.trap > 0 {
+        if f1(m, k.M1_AMORPHOUS) || is_whirly(m) || f1(m, k.M1_UNSOLID) || mt(m).siz <= k.MZ_SMALL && g.u.traptype == k.TT_BEARTRAP || phaser(m) || mt(m).sym == k.S_SPIDER && g.u.traptype == k.TT_WEB { g.pline("You are no longer stuck."); g.u.trap = 0 }
+    }
+    g.update_worn()
+    g.vision_stale = true
+    g.after_change()?
+    if g.u.poly == m && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) { g.self_touch("No longer petrify-resistant, you")? }
+    if g.u.poly == m { let t = form_powers(m); if t.len() > 0 { g.say(.Dim, "Use the monster command (#monster) to $t.") } }
+}
+/// What a form can do with its special command.
+pub fn form_powers(m: i64) -> str {
+    if has_attack(m, k.AT_BREA) { "use your breath weapon" } else if has_attack(m, k.AT_SPIT) { "spit venom" } else if mt(m).sym == k.S_NYMPH { "remove an iron ball" } else if has_attack(m, k.AT_GAZE) { "gaze at monsters" } else if is_were(m) { "summon help" } else if mt(m).sym == k.S_SPIDER { "spin a web" } else if f1(m, k.M1_CONCEAL) || f1(m, k.M1_HIDE) { "hide" } else if m == k.PM_GREMLIN { "multiply in a fountain" } else if mt(m).sym == k.S_UNICORN { "use your horn" } else if m == k.PM_MIND_FLAYER || m == k.PM_MASTER_MIND_FLAYER { "emit a mental blast" } else if mt(m).snd == k.MS_SHRIEK { "shriek" } else if is_vampire(m) { "change shape" } else { "" }
+}
+/// Armor that no longer fits breaks or falls off.
+fn Game.shed_armor(mut g: Game, m: i64) fails { Stop } {
+    let bursts = (big(m) || mt(m).siz > k.MZ_SMALL && !humanoid(m) || m == k.PM_MARILITH || m == k.PM_WINGED_GARGOYLE) && !(is_whirly(m) || f1(m, k.M1_AMORPHOUS))
+    let slips = is_whirly(m) || mt(m).siz <= k.MZ_SMALL || f1(m, k.M1_UNSOLID)
+    if bursts {
+        if g.worn_i(k.W_ARM) is .Some(q) { g.bad("You break out of your armor!"); g.exercise(k.A_STR, false); g.useup_all(q) }
+        if g.worn_i(k.W_ARMC) is .Some(q) { if g.inv[q].otyp == k.MUMMY_WRAPPING { g.bad("Your wrapping tears apart!"); g.useup_all(q) } else { g.bad("The clasp on your cloak breaks open!"); g.slip_off(q) } }
+        if g.worn_i(k.W_ARMU) is .Some(q) { g.bad("Your shirt rips to shreds!"); g.useup_all(q) }
+    } else if slips {
+        if g.worn_i(k.W_ARM) is .Some(q) { g.bad("Your armor falls around you!"); g.slip_off(q) }
+        if g.worn_i(k.W_ARMC) is .Some(q) { g.bad(if is_whirly(m) { "Your cloak falls, unsupported!" } else { "You shrink out of your cloak!" }); g.slip_off(q) }
+        if g.worn_i(k.W_ARMU) is .Some(q) { g.bad(if is_whirly(m) { "You seep right through your shirt!" } else { "You become much too small for your shirt!" }); g.slip_off(q) }
+    }
+    let horns = mt(m).sym == k.S_UNICORN || m == k.PM_MINOTAUR || m == k.PM_HORNED_DEVIL || m == k.PM_ASMODEUS || m == k.PM_BALROG || m == k.PM_KI_RIN
+    if horns { if g.worn_i(k.W_ARMH) is .Some(q) { if g.inv[q].is_metal() { g.bad("Your helmet falls to the floor!"); g.slip_off(q) } else { g.pline("Your horns pierce through your ${g.xname(g.inv[q])}.") } } }
+    if nohands(m) || tiny(m) {
+        if g.worn_i(k.W_ARMG) is .Some(q) { g.bad("You drop your gloves!"); g.slip_off(q) }
+        if g.worn_i(k.W_ARMS) is .Some(q) { g.bad("You can no longer hold your shield!"); g.slip_off(q) }
+        if g.worn_i(k.W_ARMH) is .Some(q) { g.bad("Your helmet falls to the floor!"); g.slip_off(q) }
+        g.u.twoweap = false
+    }
+    if nohands(m) || tiny(m) || f1(m, k.M1_SLITHY) || mt(m).sym == k.S_CENTAUR { if g.worn_i(k.W_ARMF) is .Some(q) { g.bad(if tiny(m) { "Your boots slide off your feet!" } else { "Your boots are pushed off your feet!" }); g.slip_off(q) } }
+    if f1(m, k.M1_NOHEAD) { if g.worn_i(k.W_TOOL) is .Some(q) { g.pline("Your ${g.xname(g.inv[q])} ${g.inv[q].v("fall")} off!"); g.slip_off(q) } }
+    g.update_worn()
+}
+fn Game.slip_off(mut g: Game, q: u64) { g.inv[q].worn = 0; let o = g.take_inv(q); g.drop_at(move o, g.u.x, g.u.y) }
+/// Back to the hero's own shape.
+pub fn Game.rehumanize(mut g: Game) fails { Stop } {
+    if g.prop(k.UNCHANGING) && g.u.mh < 1 { g.u.hp = 0; g.die(DIED, "!killed while stuck in creature form")?; return }
+    for j in 0..g.inv.len() { if g.inv[j].worn == W_SKIN { g.inv[j].worn = k.W_ARM; g.pline("Your skin returns to its original form.") } }
+    g.u.poly = - 1
+    g.u.mh = 0
+    g.u.mhmax = 0
+    g.u.mtime = 0
+    g.alert("You return to ${g.race().adj} form!")
+    if g.u.hp < 1 { g.u.hp = 0; g.die(DIED, "!killed by reverting to unhealthy ${g.race().adj} form")? }
+    g.update_worn()
+    g.vision_stale = true
+    g.after_change()?
+}
+/// A new version of the hero's own kind.
+pub fn Game.new_man(mut g: Game) fails { Stop } {
+    let old = g.u.level
+    let lev = old + g.rn1(5, - 2)
+    if g.poly() { g.u.poly = - 1; g.u.mh = 0; g.u.mhmax = 0; g.u.mtime = 0; for j in 0..g.inv.len() { if g.inv[j].worn == W_SKIN { g.inv[j].worn = k.W_ARM } } }
+    if lev < 1 { g.alert("Your new form doesn't seem healthy enough to survive."); g.u.hp = 0; g.die(DIED, "an unsuccessful polymorph")?; return }
+    lev = min(lev, 30)
+    if g.one(10) { g.u.female = !g.u.female }
+    g.u.level = lev
+    if lev > g.u.levelmax { g.u.levelmax = lev }
+    g.level_powers(old, lev)
+    g.u.exp = if lev > 1 { exp_needed(lev - 1) + g.rn2(max(exp_needed(lev) - exp_needed(lev - 1), 1)) } else { g.rn2(20) }
+    for a in 0..6u64 { let v = g.rn2(5) - 2; let hi = g.race().max[a]; let lo = g.race().min[a]; g.u.amax[a] = clamp(g.u.amax[a] + v, lo, hi); g.u.attr[a] = clamp(g.u.attr[a] * g.u.amax[a] / max(g.u.amax[a] - v, 1), lo, g.u.amax[a]) }
+    let ratio = g.rn1(4, 8)
+    let hm = max(g.u.hpmax * ratio * lev / (10 * max(old, 1)), lev)
+    g.u.hp = max(g.u.hp * hm / max(g.u.hpmax, 1), if g.prop(k.POLYMORPH_CONTROL) { 1 } else { 0 })
+    g.u.hpmax = hm
+    let em = max(g.u.enmax * ratio * lev / (10 * max(old, 1)), lev)
+    g.u.en = min(g.u.en, em)
+    g.u.enmax = em
+    g.u.hunger = g.rn1(500, 500)
+    if g.timeout(k.SICK) > 0 { g.make_sick(0, "", false) }
+    if g.timeout(k.STONED) > 0 { g.make_stoned(0, "", "") }
+    if g.u.hp <= 0 { g.alert("Your new form doesn't seem healthy enough to survive."); g.die(DIED, "an unsuccessful polymorph")?; return }
+    g.alert("You feel like a new ${if g.u.female { g.race().f_name() } else { g.race().m_name() }}!")
+    if g.timeout(k.SLIMED) > 0 { g.pline("Your body transforms, but there is still slime on you."); g.make_slimed(10, "") }
+    g.update_worn()
+    g.vision_stale = true
+    g.after_change()?
+}
+fn data.RaceType.m_name(r: data.RaceType) -> str { if r.mnum == k.PM_HUMAN { "man" } else { mname(r.mnum) } }
+fn data.RaceType.f_name(r: data.RaceType) -> str { if r.mnum == k.PM_HUMAN { "woman" } else { mname(r.mnum) } }
+/// After gear or shape changes: anything that held the hero up may have gone.
+pub fn Game.after_change(mut g: Game) fails { Stop } {
+    g.update_worn()
+    g.vision_stale = true
+    if g.over is .Some(_) || g.u.swallowed { return }
+    if !g.airborne() {
+        if g.is_liquid(g.u.x, g.u.y) && !g.u.underwater { g.into_liquid()? }
+        else if g.u.trap == 0 { let kd = g.trap_kind(g.u.x, g.u.y); if is_hole(kd) && g.can_fall() { g.enter_trap(false)? } }
+    } else if g.u.trap > 0 && g.u.traptype == k.TT_PIT && !g.lvl.sokoban { g.u.trap = 0 }
+}

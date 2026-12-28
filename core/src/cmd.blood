@@ -1,0 +1,712 @@
+/// What the player can ask for, and how a command is carried out. After NetHack's cmd.c,
+/// do.c and hack.c; a modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+pub const OP_STEP: i64 = 1
+pub const OP_RUSH: i64 = 2
+pub const OP_RUN: i64 = 3
+pub const OP_FIGHT: i64 = 4
+pub const OP_SNEAK: i64 = 5
+pub const OP_TRAVEL: i64 = 6
+pub const OP_EXPLORE: i64 = 7
+pub const OP_REST: i64 = 8
+pub const OP_WAIT: i64 = 9
+pub const OP_SEARCH: i64 = 10
+pub const OP_UP: i64 = 11
+pub const OP_DOWN: i64 = 12
+pub const OP_PICKUP: i64 = 13
+pub const OP_DROP: i64 = 14
+pub const OP_DROPMANY: i64 = 15
+pub const OP_EAT: i64 = 16
+pub const OP_QUAFF: i64 = 17
+pub const OP_READ: i64 = 18
+pub const OP_ZAP: i64 = 19
+pub const OP_CAST: i64 = 20
+pub const OP_WEAR: i64 = 21
+pub const OP_TAKEOFF: i64 = 22
+pub const OP_PUTON: i64 = 23
+pub const OP_REMOVE: i64 = 24
+pub const OP_WIELD: i64 = 25
+pub const OP_SWAP: i64 = 26
+pub const OP_TWOWEAPON: i64 = 27
+pub const OP_READY: i64 = 28
+pub const OP_THROW: i64 = 29
+pub const OP_FIRE: i64 = 30
+pub const OP_KICK: i64 = 31
+pub const OP_APPLY: i64 = 32
+pub const OP_OPEN: i64 = 33
+pub const OP_CLOSE: i64 = 34
+pub const OP_ENGRAVE: i64 = 35
+pub const OP_PAY: i64 = 36
+pub const OP_LOOT: i64 = 37
+pub const OP_FORCE: i64 = 38
+pub const OP_PRAY: i64 = 39
+pub const OP_OFFER: i64 = 40
+pub const OP_CHAT: i64 = 41
+pub const OP_SIT: i64 = 42
+pub const OP_DIP: i64 = 43
+pub const OP_RUB: i64 = 44
+pub const OP_INVOKE: i64 = 45
+pub const OP_JUMP: i64 = 46
+pub const OP_RIDE: i64 = 47
+pub const OP_TURN: i64 = 48
+pub const OP_UNTRAP: i64 = 49
+pub const OP_POWER: i64 = 50
+pub const OP_ENHANCE: i64 = 51
+pub const OP_TIP: i64 = 52
+pub const OP_TELEPORT: i64 = 53
+pub const OP_NAME: i64 = 54
+pub const OP_ADJUST: i64 = 55
+pub const OP_LOOK: i64 = 56
+pub const OP_WIPE: i64 = 57
+pub const OP_FARLOOK: i64 = 60
+pub const OP_ME: i64 = 61
+pub const OP_KNOWN: i64 = 62
+pub const OP_SPELLS: i64 = 63
+pub const OP_OVERVIEW: i64 = 64
+pub const OP_CONDUCT: i64 = 65
+pub const OP_KILLS: i64 = 66
+pub const OP_TRAPID: i64 = 67
+pub const OP_AGAIN: i64 = 68
+pub const OP_LOOKUP: i64 = 69
+pub const OP_QUIT: i64 = 70
+pub const OP_NOTE: i64 = 71
+// Handled by the screen, never by the engine.
+pub const OP_BAG: i64 = 80
+pub const OP_LOG: i64 = 81
+pub const OP_HELP: i64 = 82
+pub const OP_OPTIONS: i64 = 83
+pub const OP_SAVE: i64 = 84
+pub const OP_PALETTE: i64 = 85
+// For testing the game.
+pub const OP_WWISH: i64 = 90
+pub const OP_WLEVEL: i64 = 91
+pub const OP_WMAP: i64 = 92
+pub const OP_WKNOW: i64 = 93
+pub const OP_WMAKE: i64 = 94
+
+/// One thing for the engine to do.
+@derive(bind.Pack)
+pub struct Order { op: i64 = 0, dx: i64 = 0, dy: i64 = 0, n: i64 = 0, item: u8 = 0, dir: i64 = - 1, at: Pos = Pos { x: - 1, y: 0 } }
+
+/// A command as the player sees it. `key` is a character, or 1-26 for Ctrl with a letter,
+/// or 128 and up for Alt with a letter; 0 has no key of its own.
+pub struct Cmd { op: i64, key: u8, group: i64, name: str, what: str }
+pub const COMMANDS: [Cmd; 76] = [
+    Cmd { op: OP_EXPLORE, key: 9, group: 1, name: "explore", what: "Walk to the nearest unexplored place" },
+    Cmd { op: OP_TRAVEL, key: 95, group: 1, name: "travel", what: "Walk to a place on the map" },
+    Cmd { op: OP_UP, key: 60, group: 1, name: "up", what: "Climb the stairs, or walk to them" },
+    Cmd { op: OP_DOWN, key: 62, group: 1, name: "down", what: "Go down the stairs, or walk to them" },
+    Cmd { op: OP_REST, key: 90, group: 1, name: "rest", what: "Rest until healed or disturbed" },
+    Cmd { op: OP_WAIT, key: 46, group: 1, name: "wait", what: "Do nothing for a turn" },
+    Cmd { op: OP_SEARCH, key: 115, group: 1, name: "search", what: "Search for hidden doors and traps" },
+    Cmd { op: OP_FIGHT, key: 70, group: 1, name: "fight", what: "Attack in a direction, even if nothing is seen" },
+    Cmd { op: OP_SNEAK, key: 109, group: 1, name: "move without picking up", what: "Step without picking up or fighting" },
+    Cmd { op: OP_OPEN, key: 111, group: 1, name: "open", what: "Open a door" },
+    Cmd { op: OP_CLOSE, key: 99, group: 1, name: "close", what: "Close a door" },
+    Cmd { op: OP_KICK, key: 4, group: 1, name: "kick", what: "Kick a door, a thing or a monster" },
+    Cmd { op: OP_JUMP, key: 234, group: 1, name: "jump", what: "Jump to a square nearby" },
+    Cmd { op: OP_RIDE, key: 210, group: 1, name: "ride", what: "Mount or dismount a saddled animal" },
+    Cmd { op: OP_TELEPORT, key: 20, group: 1, name: "teleport", what: "Teleport, if you can" },
+    Cmd { op: OP_BAG, key: 105, group: 2, name: "inventory", what: "See and use what you carry" },
+    Cmd { op: OP_PICKUP, key: 44, group: 2, name: "pick up", what: "Pick up things here" },
+    Cmd { op: OP_DROP, key: 100, group: 2, name: "drop", what: "Drop something" },
+    Cmd { op: OP_DROPMANY, key: 68, group: 2, name: "drop many", what: "Drop several things" },
+    Cmd { op: OP_EAT, key: 101, group: 2, name: "eat", what: "Eat something" },
+    Cmd { op: OP_QUAFF, key: 113, group: 2, name: "drink", what: "Quaff a potion, or drink from a fountain or sink" },
+    Cmd { op: OP_READ, key: 114, group: 2, name: "read", what: "Read a scroll or spellbook" },
+    Cmd { op: OP_APPLY, key: 97, group: 2, name: "apply", what: "Use a tool" },
+    Cmd { op: OP_ZAP, key: 122, group: 2, name: "zap", what: "Zap a wand" },
+    Cmd { op: OP_LOOT, key: 236, group: 2, name: "loot", what: "Open a box or bag on the floor" },
+    Cmd { op: OP_TIP, key: 212, group: 2, name: "tip", what: "Empty a container" },
+    Cmd { op: OP_FORCE, key: 230, group: 2, name: "force lock", what: "Break open a locked box" },
+    Cmd { op: OP_UNTRAP, key: 245, group: 2, name: "untrap", what: "Disarm a trap, or check a box or door for one" },
+    Cmd { op: OP_DIP, key: 228, group: 2, name: "dip", what: "Dip something into a potion, fountain or pool" },
+    Cmd { op: OP_RUB, key: 242, group: 2, name: "rub", what: "Rub a lamp or a stone" },
+    Cmd { op: OP_INVOKE, key: 233, group: 2, name: "invoke", what: "Call on an artifact's power" },
+    Cmd { op: OP_NAME, key: 67, group: 2, name: "name", what: "Name a thing, a kind of thing, a monster or this level" },
+    Cmd { op: OP_ADJUST, key: 225, group: 2, name: "adjust", what: "Change an inventory letter" },
+    Cmd { op: OP_WEAR, key: 87, group: 3, name: "wear", what: "Put on armor" },
+    Cmd { op: OP_TAKEOFF, key: 84, group: 3, name: "take off", what: "Take off armor" },
+    Cmd { op: OP_PUTON, key: 80, group: 3, name: "put on", what: "Put on a ring, amulet or blindfold" },
+    Cmd { op: OP_REMOVE, key: 82, group: 3, name: "remove", what: "Remove a ring, amulet or blindfold" },
+    Cmd { op: OP_WIELD, key: 119, group: 3, name: "wield", what: "Take a weapon in hand" },
+    Cmd { op: OP_SWAP, key: 120, group: 3, name: "swap weapons", what: "Exchange your two weapons" },
+    Cmd { op: OP_TWOWEAPON, key: 88, group: 3, name: "two weapons", what: "Fight with a weapon in each hand, or stop" },
+    Cmd { op: OP_READY, key: 81, group: 3, name: "ready", what: "Choose what to fire" },
+    Cmd { op: OP_FIRE, key: 102, group: 4, name: "fire", what: "Shoot or throw what is readied" },
+    Cmd { op: OP_THROW, key: 116, group: 4, name: "throw", what: "Throw something" },
+    Cmd { op: OP_CAST, key: 43, group: 4, name: "cast", what: "Cast a spell" },
+    Cmd { op: OP_POWER, key: 237, group: 4, name: "monster power", what: "Use the special ability of your current shape" },
+    Cmd { op: OP_TURN, key: 244, group: 4, name: "turn undead", what: "Call on your god against the undead" },
+    Cmd { op: OP_ENHANCE, key: 229, group: 4, name: "skills", what: "See and improve your skills" },
+    Cmd { op: OP_PRAY, key: 240, group: 5, name: "pray", what: "Pray to your god for help" },
+    Cmd { op: OP_OFFER, key: 239, group: 5, name: "offer", what: "Offer a sacrifice at an altar" },
+    Cmd { op: OP_CHAT, key: 227, group: 5, name: "chat", what: "Talk to someone" },
+    Cmd { op: OP_PAY, key: 112, group: 5, name: "pay", what: "Pay your shopping bill" },
+    Cmd { op: OP_ENGRAVE, key: 69, group: 5, name: "engrave", what: "Write on the floor" },
+    Cmd { op: OP_SIT, key: 243, group: 5, name: "sit", what: "Sit down" },
+    Cmd { op: OP_WIPE, key: 247, group: 5, name: "wipe", what: "Wipe your face" },
+    Cmd { op: OP_LOOK, key: 58, group: 6, name: "look here", what: "See what is on the floor" },
+    Cmd { op: OP_FARLOOK, key: 59, group: 6, name: "look at", what: "Identify something on the map" },
+    Cmd { op: OP_LOOKUP, key: 47, group: 6, name: "encyclopedia", what: "Read about a creature or thing" },
+    Cmd { op: OP_TRAPID, key: 94, group: 6, name: "identify trap", what: "Say what kind of trap is next to you" },
+    Cmd { op: OP_ME, key: 24, group: 6, name: "attributes", what: "Read about yourself" },
+    Cmd { op: OP_KNOWN, key: 92, group: 6, name: "discoveries", what: "List the kinds of things you know" },
+    Cmd { op: OP_SPELLS, key: 0, group: 6, name: "known spells", what: "List your spells" },
+    Cmd { op: OP_OVERVIEW, key: 15, group: 6, name: "overview", what: "List the levels you have seen" },
+    Cmd { op: OP_CONDUCT, key: 0, group: 6, name: "conduct", what: "See your voluntary challenges" },
+    Cmd { op: OP_KILLS, key: 0, group: 6, name: "vanquished", what: "List the monsters you have killed" },
+    Cmd { op: OP_NOTE, key: 0, group: 6, name: "annotate", what: "Leave a note about this level" },
+    Cmd { op: OP_LOG, key: 16, group: 6, name: "messages", what: "Read earlier messages" },
+    Cmd { op: OP_AGAIN, key: 1, group: 7, name: "again", what: "Repeat the last command" },
+    Cmd { op: OP_PALETTE, key: 35, group: 7, name: "commands", what: "Search all commands" },
+    Cmd { op: OP_HELP, key: 63, group: 7, name: "help", what: "How to play" },
+    Cmd { op: OP_OPTIONS, key: 79, group: 7, name: "options", what: "Change how the game looks and behaves" },
+    Cmd { op: OP_SAVE, key: 83, group: 7, name: "save", what: "Save and return to the title screen" },
+    Cmd { op: OP_QUIT, key: 0, group: 7, name: "quit", what: "Give up this game for good" },
+    Cmd { op: OP_WWISH, key: 23, group: 8, name: "wizard: wish", what: "Wish for anything" },
+    Cmd { op: OP_WLEVEL, key: 22, group: 8, name: "wizard: change level", what: "Go to any level" },
+    Cmd { op: OP_WMAP, key: 6, group: 8, name: "wizard: map", what: "Map this level" },
+    Cmd { op: OP_WKNOW, key: 0, group: 8, name: "wizard: identify", what: "Identify everything carried" },
+]
+pub fn group_name(i: i64) -> str { let t: Vec<str> = ["", "Moving about", "Things", "Weapons and clothes", "Fighting and magic", "Dealing with others", "Finding out", "The game", "Testing"]; t[i.to_u64()].clone() }
+pub fn cmd_for_key(c: u8) -> i64 { for q in COMMANDS { if q.key == c && c != 0 { return q.op } }; 0 }
+pub fn cmd_info(op: i64) -> Option<u64> { for i in 0..COMMANDS.len() { if COMMANDS[i].op == op { return .Some(i) } }; .None }
+/// A key as it is written for the player: `^D`, `M-c`, `x`.
+pub fn key_word(c: u8) -> str {
+    if c == 0 { return "" }
+    if c == 9 { return "Tab" }
+    let r: str = ""
+    if c < 32 { r.push("Ctrl-"); r.push_byte(c + 64) } else if c >= 128 { r.push("Alt-"); r.push_byte(c - 128) } else { r.push_byte(c) }
+    r
+}
+
+// ---- carrying out -----------------------------------------------------------------------
+
+/// Carries out one command and everything that follows from it, up to the next time the
+/// player has a say.
+pub fn Game.perform(mut g: Game, o: Order) fails { Stop } {
+    if g.over is .Some(_) { return }
+    g.did_move = false
+    g.umoved = false
+    g.stop = false
+    g.resting = false
+    g.sell = 0
+    g.run = 0
+    g.multi = 0
+    g.force = false
+    g.nopick = false
+    g.killer = ""
+    g.trail = []
+    g.hint = o.item
+    g.hintn = 0
+    g.hdir = o.dir
+    g.hpos = o.at
+    let near = g.enemies()
+    if o.n > 1 && repeats(o.op) { g.multi = min(o.n, 1000) - 1 }
+    g.command(o)?
+    g.force = false
+    for _ in 0..20000 {
+        let acted = g.did_move
+        if g.did_move { g.did_move = false; g.pass_time()? }
+        g.umoved = false
+        g.stop = false
+        if g.over is .Some(_) { break }
+        if g.u.helpless > 0 { g.did_move = true; continue }
+        if acted && (g.run > 0 || g.multi > 0 || g.task is .Some(_)) {
+            // Someone new, or someone at the hero's elbow, ends whatever was going on.
+            let now = g.enemies()
+            for (id, d) in now { let old = false; for (a, _) in near { if a == id { old = true } }; if !old || d <= 1 && g.task is .None { if g.mon_i(id) is .Some(m) { if !old && (g.task is .Some(_) || g.multi > 0 || g.run > 0) { g.say(.Dim, "You see ${g.a_mon(m)}.") } }; g.interrupt(); break } }
+            near = move now
+        }
+        if g.task is .Some(t) { g.did_move = true; g.work(t.clone())?; continue }
+        if g.run > 0 {
+            if g.run == 9 { g.explore_on() } else { g.run_on() }
+            if g.run == 0 { break }
+            let (x, y, at_) = (g.u.x, g.u.y, g.u.at)
+            g.step(g.rdx, g.rdy)?
+            if !g.did_move || g.u.x == x && g.u.y == y || g.u.at != at_ || g.run == 8 && g.u.x == g.goal.x && g.u.y == g.goal.y { g.run = 0 }
+            continue
+        }
+        if g.multi > 0 { g.multi -= 1; let left = g.multi; g.command(o)?; if !g.did_move { g.multi = 0 } else if g.multi > left { g.multi = left }; continue }
+        if !g.did_move { break }
+    }
+    g.steps_taken = []
+}
+fn repeats(op: i64) -> bool { op == OP_STEP || op == OP_WAIT || op == OP_SEARCH || op == OP_FIGHT || op == OP_SNEAK || op == OP_KICK || op == OP_FIRE || op == OP_SIT }
+/// Enemies in view that could do something, with how far away they are.
+fn Game.enemies(g: Game) -> Vec<(i64, i64)> {
+    let r: Vec<(i64, i64)> = []
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp <= 0 || g.lvl.mons[i].peaceful || g.lvl.mons[i].tame > 0 || g.lvl.mons[i].hidden || g.lvl.mons[i].ap != 0 || g.lvl.mons[i].sleeping || g.lvl.mons[i].frozen > 0 { continue }
+        if harmless(g.lvl.mons[i].num) || !g.sees_mon(i) { continue }
+        r.push((g.lvl.mons[i].id, distmin(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y)))
+    }
+    r
+}
+/// Lichens stick and floating eyes stare back, but only things that do nothing at all are ignored.
+fn harmless(m: i64) -> bool { for a in mt(m).atk { if a.at != 0 && a.at != k.AT_BOOM { return false } }; true }
+/// One turn of a long task.
+fn Game.work(mut g: Game, t: Task) fails { Stop } {
+    match t.kind {
+        1 => g.chew()?, 2 => g.tin_turn()?, 3 => g.dig_turn()?, 4 | 5 => g.wear_turn()?, 6 => g.study_turn()?, 7 => g.lock_turn()?, 8 => g.force_turn()?, 9 => g.engrave_turn()?, 10 => g.trap_turn()?,
+        11 => { g.task = .None; if g.inv_by_id(t.oid) is .Some(i) { if t.a == 1 { g.rub_i(i)? } else { g.apply_i(i)? } } else { g.did_move = false } }
+        _ => { g.task = .None; g.did_move = false }
+    }
+}
+fn Game.command(mut g: Game, o: Order) fails { Stop } {
+    match o.op {
+        OP_STEP => g.step(o.dx, o.dy)?,
+        OP_RUSH | OP_RUN => { g.run = if o.op == OP_RUSH { 1 } else { 2 }; g.rdx = o.dx; g.rdy = o.dy; let (x, y) = (g.u.x, g.u.y); g.step(o.dx, o.dy)?; if g.u.x == x && g.u.y == y { g.run = 0 } }
+        OP_FIGHT => { let (a, b) = (o.dx, o.dy); if a == 0 && b == 0 { let Some((c, d, _)) = g.getdir("Fight in what direction?")? else { return }; a = c; b = d }; if a == 0 && b == 0 { return }; g.force = true; g.step(a, b)?; g.force = false }
+        OP_SNEAK => { let (a, b) = (o.dx, o.dy); if a == 0 && b == 0 { let Some((c, d, _)) = g.getdir("Move in what direction?")? else { return }; a = c; b = d }; if a == 0 && b == 0 { return }; g.nopick = true; g.step(a, b)?; g.nopick = false }
+        OP_TRAVEL => { let Some(p) = g.getpos("Travel where?")? else { return }; g.go(p.x, p.y)? }
+        OP_EXPLORE => g.explore()?,
+        OP_REST => { if g.enemies().len() > 0 { g.pline("This is no time to rest."); return }; if g.hp_now() >= g.hp_max() && g.u.en >= g.u.enmax { g.pline("You feel fine already."); g.did_move = true; return }; if !g.resting { g.say(.Dim, "You rest a while.") }; g.resting = true; g.multi = 300; g.did_move = true; }
+        OP_WAIT => g.did_move = true,
+        OP_SEARCH => { if g.multi > 5 { g.resting = true }; g.did_move = true; g.search(false)? }
+        OP_UP | OP_DOWN => {
+            let up = o.op == OP_UP
+            let here = if g.stair_at(g.u.x, g.u.y) is .Some(s) { s.up == up } else { false }
+            if !here && g.u.trap == 0 && g.u.stuck == 0 && !(!up && (g.trap_kind(g.u.x, g.u.y) == k.HOLE || g.trap_kind(g.u.x, g.u.y) == k.TRAPDOOR || is_pit(g.trap_kind(g.u.x, g.u.y)))) {
+                // Not on the stairs: walk to the nearest ones the hero knows.
+                let best = 9999i64
+                let to = Pos {}
+                for s in g.lvl.stairs { if s.up == up { let w = g.lvl.tiles[tix(s.x, s.y)].mem; if gkind(w) != 0 { let d = distmin(s.x, s.y, g.u.x, g.u.y) + (if s.to.dnum != g.lvl.id.dnum { 500 } else { 0 }); if d < best { best = d; to = Pos { x: s.x, y: s.y } } } } }
+                if best < 9999 { if g.path_step(to.x, to.y) is .Some(_) { g.go(to.x, to.y)?; return }; g.pline("You know no way to walk to the stairs from here."); return }
+            }
+            g.take_stairs(up)?
+        }
+        OP_PICKUP => g.pickup_menu()?, OP_DROP => g.drop_cmd()?, OP_DROPMANY => g.drop_many()?, OP_EAT => g.eat()?, OP_QUAFF => g.quaff()?, OP_READ => g.read()?, OP_ZAP => g.zap_cmd()?, OP_CAST => g.cast()?,
+        OP_WEAR => g.wear()?, OP_TAKEOFF => g.take_off(false)?, OP_PUTON => g.put_on_cmd()?, OP_REMOVE => g.take_off(true)?, OP_WIELD => g.wield()?, OP_SWAP => g.swap_weapons()?, OP_TWOWEAPON => g.two_weapon(), OP_READY => g.ready()?,
+        OP_THROW => g.throw()?, OP_FIRE => g.fire()?, OP_KICK => g.kick()?, OP_APPLY => g.apply()?, OP_OPEN => g.door_cmd(true, o)?, OP_CLOSE => g.door_cmd(false, o)?, OP_ENGRAVE => g.engrave()?, OP_PAY => g.pay()?, OP_LOOT => g.loot()?, OP_FORCE => g.force_lock()?,
+        OP_PRAY => g.pray()?, OP_OFFER => g.offer()?, OP_CHAT => g.chat()?, OP_SIT => g.sit()?, OP_DIP => g.dip()?, OP_RUB => g.rub()?, OP_INVOKE => g.invoke()?, OP_JUMP => g.jump(0)?, OP_RIDE => g.ride()?, OP_TURN => g.turn_undead()?,
+        OP_UNTRAP => { let _ = g.untrap(false)?; }
+        OP_POWER => g.monster_power()?, OP_ENHANCE => g.enhance()?, OP_TIP => g.tip()?, OP_TELEPORT => g.will_teleport()?, OP_NAME => g.name_cmd()?, OP_ADJUST => g.adjust()?, OP_LOOK => g.look_here(false), OP_WIPE => g.wipe_face(),
+        OP_FARLOOK => { let Some(p) = g.getpos("Look at what?")? else { return }; g.say(.Dim, cap(g.describe(p.x, p.y))) }
+        OP_ME => g.tell("About you", g.about_me(false)), OP_KNOWN => g.tell("Discoveries", g.discoveries()), OP_SPELLS => g.tell("Spells", g.spell_page()), OP_OVERVIEW => g.tell("Dungeon overview", g.overview()), OP_CONDUCT => g.tell("Conduct and achievements", g.conducts()), OP_KILLS => g.tell("Vanquished", g.vanquished()),
+        OP_TRAPID => g.trap_id(),
+        OP_LOOKUP => { let s = g.getlin("Look up what?")?; if s.trim().len() > 0 { let w: str = s.trim().clone(); let t = lookup(w); if t.len() > 0 { g.tell(cap(w), t) } else { g.pline("The encyclopedia says nothing about \"$w\".") } } }
+        OP_NOTE => { let s = g.getlin("What do you want to call this level?")?; g.lvl.note = s.trim().clone() }
+        OP_QUIT => { if g.yes("Really give up this game for good?")? { g.finish(QUIT, "quit")? } }
+        OP_WWISH | OP_WLEVEL | OP_WMAP | OP_WKNOW | OP_WMAKE => {
+            if !g.opts.wizard { g.pline("That is only for testing the game."); return }
+            match o.op { OP_WWISH => g.make_wish()?, OP_WLEVEL => g.level_tele(true)?, OP_WMAP => { let _ = g.magic_map(true, false, false, false); for i in 0..g.lvl.traps.len() { g.lvl.traps[i].seen = true } }, OP_WMAKE => { let s = g.getlin("Create what kind of monster?")?; let m = g.name_to_mon(s); let _ = g.makemon(m, g.u.x, g.u.y, 0); }, _ => { for i in 0..g.inv.len() { g.identify_at(i) } } }
+        }
+        _ => (),
+    }
+}
+/// Starts walking to a square, or talks and fights if it is one step away.
+fn Game.go(mut g: Game, x: i64, y: i64) fails { Stop } {
+    if x == g.u.x && y == g.u.y { return }
+    if g.u.trap > 0 || g.u.stuck != 0 || g.stunned() || g.confused() || next2(x, y, g.u.x, g.u.y) { g.step(sgn(x - g.u.x), sgn(y - g.u.y))?; return }
+    let to = Pos { x, y }
+    if g.path_step(x, y) is .None {
+        // As near as the hero can get.
+        let best = dist2(g.u.x, g.u.y, x, y)
+        to = Pos { x: - 1, y: 0 }
+        for (px, py) in g.reachable() { let d = dist2(px, py, x, y); if d < best { best = d; to = Pos { x: px, y: py } } }
+        if to.x < 0 { g.say(.Dim, "You know no way to get there."); return }
+    }
+    g.goal = to
+    g.run = 8
+    g.run_on()
+    if g.run == 0 { return }
+    g.step(g.rdx, g.rdy)?
+    if !g.did_move || g.u.x == to.x && g.u.y == to.y { g.run = 0 }
+}
+/// Every square the hero knows how to walk to, nearest first.
+fn Game.reachable(g: Game) -> Vec<(i64, i64)> {
+    let seen = Vec.filled<bool>((COLNO * ROWNO).to_u64(), false)
+    let q: Vec<(i64, i64)> = [(g.u.x, g.u.y)]
+    seen[tix(g.u.x, g.u.y)] = true
+    let h: u64 = 0
+    while h < q.len() {
+        let (cx, cy) = q[h]
+        h += 1
+        for d in [1i64, 3, 5, 7, 0, 2, 4, 6] {
+            let (x, y) = (cx + dx(d), cy + dy(d))
+            if !isok(x, y) || seen[tix(x, y)] || !g.walkable_known(x, y) { continue }
+            if dx(d) != 0 && dy(d) != 0 && (g.door_diag(x, y) || g.door_diag(cx, cy) || g.poly() && g.form() == k.PM_GRID_BUG || g.bad_rock(- 1, x, cy) && g.bad_rock(- 1, cx, y) && (g.lvl.sokoban || g.carried() > 600)) { continue }
+            seen[tix(x, y)] = true
+            q.push((x, y))
+        }
+    }
+    q
+}
+/// The nearest place worth a visit: something to pick up, a closed door, or the edge of the known.
+fn Game.next_goal(g: Game) -> Option<(Pos, bool)> {
+    let first = true
+    for (x, y) in g.reachable() {
+        if first { first = false; continue }
+        let kd = g.lvl.tiles[tix(x, y)].mem
+        if gkind(kd) == G_OBJ && g.opts.autopickup && !g.costly(x, y) && !g.lvl.sokoban { if g.top_obj(x, y) is .Some(j) { if !g.lvl.objs[j].thrown && g.pick_type(g.lvl.objs[j]) && !(g.lvl.tiles[tix(x, y)].near && g.stood_on(x, y)) { return .Some((Pos { x, y }, true)) } } }
+        for d in 0..8i64 { let (a, b) = (x + dx(d), y + dy(d)); if isok(a, b) { let t = tix(a, b); if g.lvl.tiles[t].mem == 0 && !g.lvl.tiles[t].near { return .Some((Pos { x, y }, false)) } } }
+    }
+    .None
+}
+fn Game.stood_on(g: Game, x: i64, y: i64) -> bool { g.lvl.tiles[tix(x, y)].trod }
+fn Game.pick_type(g: Game, o: Obj) -> bool { let c = data.OCLASSES[o.cls.to_u64()].ch.to_u8(); for i in 0..g.opts.pickup_types.len() { if g.opts.pickup_types.byte(i) == c { return true } }; false }
+fn Game.explore(mut g: Game) fails { Stop } {
+    let foes = g.enemies()
+    if foes.len() > 0 {
+        let (id, best) = foes[0]
+        for (j, d) in foes { if d < best { best = d; id = j } }
+        if g.mon_i(id) is .Some(i) { g.pline("You stop: ${g.a_mon(i)} is in sight."); return }
+    }
+    if g.blind() || g.confused() || g.stunned() || g.hallu() { g.pline("You are in no state to explore."); return }
+    if g.u.trap > 0 { g.pline("You are stuck."); return }
+    if g.u.hstate >= 3 { g.pline("You are too hungry to wander about. Find something to eat!"); return }
+    g.run = 9
+    g.explore_on()
+    if g.run == 0 {
+        // Try closed doors before giving up.
+        if g.shut_door_near() is .Some(p) { if next2(p.x, p.y, g.u.x, g.u.y) { g.step(p.x - g.u.x, p.y - g.u.y)? } else { g.go(p.x, p.y)? }; return }
+        let down = false
+        for s in g.lvl.stairs { if !s.up && gkind(g.lvl.tiles[tix(s.x, s.y)].mem) != 0 { down = true } }
+        g.say(.Dim, if down { "Nothing more to explore in plain sight. Press > for the stairs down." } else { "Nothing more to explore in plain sight. Try searching (s) at dead ends and along walls." })
+        return
+    }
+    g.step(g.rdx, g.rdy)?
+    if !g.did_move { g.run = 0 }
+}
+fn Game.explore_on(mut g: Game) {
+    // Stop to look at anything interesting underfoot.
+    if g.trail.len() > 0 && g.top_obj(g.u.x, g.u.y) is .Some(_) && !g.costly(g.u.x, g.u.y) { if !g.lvl.tiles[tix(g.u.x, g.u.y)].trod { g.lvl.tiles[tix(g.u.x, g.u.y)].trod = true; g.halt(); return } }
+    g.lvl.tiles[tix(g.u.x, g.u.y)].trod = true
+    let Some((p, _)) = g.next_goal() else { g.halt(); return }
+    if g.path_step(p.x, p.y) is .Some(q) { g.rdx = q.x - g.u.x; g.rdy = q.y - g.u.y } else { g.halt() }
+}
+/// A closed door the hero can walk up to and has not yet tried: the square to push against, or
+/// the square to stand on first.
+fn Game.shut_door_near(g: Game) -> Option<Pos> {
+    for (x, y) in g.reachable() { for d in [0i64, 2, 4, 6] { let (a, b) = (x + dx(d), y + dy(d)); if isok(a, b) && g.typ(a, b) == k.DOOR && g.door_shut(a, b) && gkind(g.lvl.tiles[tix(a, b)].mem) != 0 && !g.lvl.tiles[tix(a, b)].trod { return .Some(if x == g.u.x && y == g.u.y { Pos { x: a, y: b } } else { Pos { x, y } }) } } }
+    .None
+}
+/// Opens or closes a door; asks which only when there is a choice.
+fn Game.door_cmd(mut g: Game, open: bool, o: Order) fails { Stop } {
+    let (a, b) = (o.dx, o.dy)
+    if a == 0 && b == 0 {
+        let v: Vec<(i64, i64)> = []
+        for d in 0..8i64 { let (x, y) = (g.u.x + dx(d), g.u.y + dy(d)); if isok(x, y) && (g.typ(x, y) == k.DOOR && (if open { g.door_shut(x, y) } else { has(g.flags(x, y), k.D_ISOPEN) }) || g.typ(x, y) == k.DBWALL || g.typ(x, y) == k.DRAWBRIDGE_DOWN) { v.push((dx(d), dy(d))) } }
+        if v.len() == 1 && g.hdir < 0 { let (c, e) = v[0]; a = c; b = e } else { let Some((c, e, _)) = g.getdir(if open { "Open a door in what direction?" } else { "Close a door in what direction?" })? else { return }; a = c; b = e }
+    }
+    if a == 0 && b == 0 { if open { g.loot()? } else { g.pline("You are in the way!") }; return }
+    if open { g.open_door(g.u.x + a, g.u.y + b)? } else { g.close_door(g.u.x + a, g.u.y + b)? }
+}
+fn Game.will_teleport(mut g: Game) fails { Stop } {
+    let at_ = g.trap_kind(g.u.x, g.u.y) == k.TELEP_TRAP
+    let can = g.prop(k.TELEPORT) && g.u.level >= (if g.is_role(k.PM_WIZARD) { 8 } else { 12 }) || g.poly() && f1(g.form(), k.M1_TPORT)
+    if at_ && !can { g.enter_trap(true)?; g.did_move = true; return }
+    if !can {
+        for s in g.u.spells { if s.otyp == k.SPE_TELEPORT_AWAY && s.know > 0 { g.hdir = 8; g.cast_spell(k.SPE_TELEPORT_AWAY)?; return } }
+        if g.opts.wizard { g.teleport_hero(false)?; return }
+        g.pline("You don't know how to do that.")
+        return
+    }
+    if g.u.hunger <= 100 || g.acurr(k.A_STR) < 6 { g.pline("You lack the strength to teleport."); return }
+    if g.u.en < 20 && !(g.poly() && f1(g.form(), k.M1_TPORT)) { g.pline("You lack the energy to teleport."); return }
+    if !(g.poly() && f1(g.form(), k.M1_TPORT)) { g.u.en -= 20 }
+    g.did_move = true
+    g.teleport_hero(false)?
+}
+fn Game.wipe_face(mut g: Game) {
+    g.did_move = true
+    if g.u.creamed > 0 {
+        if g.timeout(k.BLINDED) > g.u.creamed + 1 { g.u.creamed = 0; g.pline("You've got the glop off.") } else { g.u.creamed = 0; g.set_timeout(k.BLINDED, 1); g.make_blind(0, true); g.vision_stale = true; g.good("You've got the glop off. You can see again!") }
+    } else { g.pline("Your ${g.part("face")} is already clean.") }
+}
+fn Game.trap_id(mut g: Game) {
+    let any = false
+    for t in g.lvl.traps { if t.seen && next2(t.x, t.y, g.u.x, g.u.y) { any = true; g.pline("That is ${an(trap_name(t.kind))}${if t.x == g.u.x && t.y == g.u.y { ", right under you" } else { "" }}.") } }
+    if !any { g.pline("You see no trap next to you.") }
+}
+
+// ---- names and letters ------------------------------------------------------------------
+
+fn Game.name_cmd(mut g: Game) fails { Stop } {
+    let l: Vec<Choice> = [Choice { id: 1, key: 109, text: "A monster in view" }, Choice { id: 2, key: 105, text: "One particular thing you carry" }, Choice { id: 3, key: 111, text: "A kind of thing you carry" }, Choice { id: 4, key: 102, text: "A kind of thing on the floor here" }, Choice { id: 5, key: 97, text: "This level" }]
+    let q: i64 = if g.hint != 0 { 3 } else { g.pick_one("What do you want to name?", move l)? ?? 0 }
+    if q == 1 {
+        let Some(p) = g.getpos("Which monster do you want to name?")? else { return }
+        let Some(i) = g.mon_at(p.x, p.y) else { g.pline("I see no monster there."); return }
+        if !g.sees_mon(i) && !g.senses_mon(i) || g.hallu() { g.pline("I see no monster there."); return }
+        let was = g.mon_nam(i)
+        let s = g.getlin("What do you want to call $was?")?
+        if g.lvl.mons[i].shk is .Some(_) || g.lvl.mons[i].priest is .Some(_) || unique(g.lvl.mons[i].num) { g.pline("${cap(was)} doesn't like being called names!"); return }
+        g.lvl.mons[i].name = s.trim().clone()
+    } else if q == 2 || q == 3 {
+        let lets: Vec<u8> = []
+        for o in g.inv { if o.cls != k.COIN_CLASS { lets.push(o.let_) } }
+        let i: Option<u64> = match g.ask(Ask.Item { prompt: if q == 2 { "Name which thing?" } else { "Name which kind of thing?" }, lets: move lets, hands: false, any: false, count: false })? { .Item { let_, .. } => g.inv_let(let_), _ => .None }
+        let Some(j) = i else { return }
+        if q == 3 { g.call_type(g.inv[j].clone())?; return }
+        let s = g.getlin("What do you want to name ${g.yname(g.inv[j])}?")?
+        if g.inv[j].art > 0 { g.pline("The artifact seems to resist the attempt."); return }
+        let n: str = s.trim().clone()
+        for a in 1..data.ARTS.len() { if same_words(data.ARTS[a].name.clone(), n) && data.ARTS[a].otyp == g.inv[j].otyp { let al = a.to_i64()
+            if (al == k.ART_STING || al == k.ART_ORCRIST) && !g.arts[a] { g.inv[j].name = data.ARTS[a].name.clone(); g.inv[j].art = al; g.arts[a] = true; g.good("You name it ${g.inv[j].name}, and it feels right."); return }
+            g.pline("While engraving, your ${g.part("hand")} slips."); return } }
+        g.inv[j].name = move n
+    } else if q == 4 {
+        if g.top_obj(g.u.x, g.u.y) is .Some(j) { g.call_type(g.lvl.objs[j].clone())? } else { g.pline("There is nothing here.") }
+    } else if q == 5 { let s = g.getlin("What do you want to call this level?")?; g.lvl.note = s.trim().clone() }
+}
+fn Game.call_type(mut g: Game, o: Obj) fails { Stop } {
+    if !o.dknown { g.pline("You would never recognize another one."); return }
+    if g.knows(o.otyp) || g.odesc(o.otyp).len() == 0 { g.pline("You already know what that is."); return }
+    let s = g.getlin("Call ${an(g.odesc(o.otyp))} ${data.OCLASSES[o.cls.to_u64()].explain}:")?
+    g.info[o.otyp.to_u64()].called = s.trim().clone()
+    g.info[o.otyp.to_u64()].seen = true
+}
+fn Game.adjust(mut g: Game) fails { Stop } {
+    let lets: Vec<u8> = []
+    for o in g.inv { if o.let_ != 36 { lets.push(o.let_) } }
+    if lets.len() == 0 { g.pline("You have nothing to adjust."); return }
+    let from: u8 = match g.ask(Ask.Item { prompt: "Change the letter of what?", lets: move lets, hands: false, any: false, count: false })? { .Item { let_, .. } => let_, _ => 0 }
+    let Some(i) = g.inv_let(from) else { return }
+    let s = g.getlin("New letter (a-z, A-Z)?")?
+    if s.len() == 0 { return }
+    let to = s.byte(0)
+    if !(to >= 97 && to <= 122 || to >= 65 && to <= 90) { g.pline("That is not a letter."); return }
+    if g.inv_let(to) is .Some(j) { if j != i { g.inv[j].let_ = from } }
+    g.inv[i].let_ = to
+    for i in 1..g.inv.len() { let j = i; while j > 0 && inv_key(g.inv[j]) < inv_key(g.inv[j - 1]) { let a = std.mem.replace(mut g.inv[j], Obj {}); let b = std.mem.replace(mut g.inv[j - 1], move a); g.inv[j] = move b; j -= 1 } }
+    if g.inv_let(to) is .Some(q) { let t = g.doname(g.inv[q]); let c: str = ""; c.push_byte(to); g.pline("$c - $t.") }
+}
+// ---- finding out ------------------------------------------------------------------------
+
+/// What is at a square, as far as the hero can tell. Used by looking and by pointing.
+pub fn Game.describe(g: Game, x: i64, y: i64) -> str {
+    if !isok(x, y) { return "" }
+    if x == g.u.x && y == g.u.y { return "you, ${an("${if g.poly() { mname(g.form()) } else { "${g.race().adj} ${g.role_name()}" }}")} called ${g.u.name}${if g.mon_i(g.u.steed) is .Some(m) { ", riding ${g.y_mon(m)}" } else { "" }}" }
+    if g.screen.len() == 0 { return "" }
+    let w = g.screen[tix(x, y)]
+    let i = gidx(w)
+    match gkind(w) {
+        G_MON | G_PET | G_PEACE | G_SENSED => {
+            if g.hallu() { return an(bogus(x * 7 + y * 3 + g.moves)) }
+            if g.mon_at(x, y) is .Some(m) {
+                let s = g.a_mon(m)
+                if g.lvl.mons[m].ap == 0 || g.senses_mon(m) {
+                    let t: str = if g.lvl.mons[m].tame > 0 { "tame " } else if g.lvl.mons[m].peaceful { "peaceful " } else { "" }
+                    let bare: str = if s.starts_with("a ") { let r: view str = s[2..]; r.to_owned() } else if s.starts_with("an ") { let r: view str = s[3..]; r.to_owned() } else { "" }
+                    let full: str = if t.len() > 0 && !(s.contains("tame") || s.contains("peaceful")) { if bare.len() > 0 { "a $t$bare" } else { "$s, ${an("$t${mname(g.lvl.mons[m].num)}")}" } } else { s }
+                    let more: str = ""
+                    if g.lvl.mons[m].sleeping && g.cansee(x, y) { more.push(", asleep") } else if g.lvl.mons[m].frozen > 0 && g.cansee(x, y) { more.push(", can't move") }
+                    if g.lvl.mons[m].flee && g.lvl.mons[m].tame == 0 { more.push(", fleeing") }
+                    if g.lvl.mons[m].trapped { more.push(", trapped") }
+                    if g.lvl.mons[m].leashed { more.push(", on a leash") }
+                    if g.u.stuck == g.lvl.mons[m].id { more.push(if g.u.swallowed { ", which has swallowed you" } else { ", which holds you" }) }
+                    if !g.cansee(x, y) { more.push(" (sensed)") }
+                    return "$full$more"
+                }
+            }
+            return an(mname(i))
+        }
+        G_TAIL => return "the tail of a long worm",
+        G_WARN => { let t: Vec<str> = ["", "something mildly worrying", "something worrying", "something dangerous", "something very dangerous", "something deadly"]; return t[clamp(i, 0, 5).to_u64()].clone() }
+        G_UNSEEN => return "something you remember, but cannot see",
+        G_OBJ | G_CORPSE | G_STATUE => {
+            if g.hallu() { return "something colorful" }
+            if g.cansee(x, y) { let v = g.objs_at(x, y); if v.len() > 0 { let s = g.doname(g.lvl.objs[v[0]]); return if v.len() > 1 { "$s and ${v.len() - 1} other thing${if v.len() > 2 { "s" } else { "" }}" } else { s } } }
+            if gkind(w) == G_CORPSE { return "${an(mname(i))} corpse" }
+            if gkind(w) == G_STATUE { return "a statue of ${an(mname(i))}" }
+            let o = Obj { otyp: i, cls: ot(i).cls, dknown: false }
+            return "${g.aname(o)} (remembered)"
+        }
+        G_ALTAR => { let a = mask_align(i & k.AM_MASK); return "an altar (${align_word(a)})" }
+        _ => (),
+    }
+    if gkind(w) == 0 { return if g.lvl.tiles[tix(x, y)].near { "solid rock" } else { "somewhere you haven't seen" } }
+    if g.trap_at(x, y) is .Some(t) { if g.lvl.traps[t].seen { return an(trap_name(g.lvl.traps[t].kind)) } }
+    let f = g.feature(x, y)
+    if f.len() > 0 { return f }
+    if g.engr_at(x, y) is .Some(e) { if gkind(w) == G_SYM && (i == k.S_engroom || i == k.S_engrcorr) { return if g.lvl.engr[e].read { "writing: \"${g.lvl.engr[e].text}\"" } else { "writing on the floor" } } }
+    let s: str = data.SYMS[i.to_u64()].name.clone()
+    if s.len() == 0 { "nothing much" } else if s == "stone" { "dark" } else if s.starts_with("floor") || s.starts_with("dark part") || s == "water" || s == "molten lava" { s } else { an(s) }
+}
+/// Looks something up in the encyclopedia. Entries are headed by one or more patterns, which may
+/// begin or end with a star; `~` heads are exceptions.
+pub fn lookup(name: str) -> str {
+    let want: str = ""
+    for i in 0..name.len() { want.push_byte(lower(name.byte(i))) }
+    for p in ["a ", "an ", "the ", "some ", "tame ", "peaceful ", "blessed ", "cursed ", "uncursed "] { if want.starts_with(p) { let r: view str = want[p.len()..]; want = r.to_owned() } }
+    let (matched, denied, reading) = (false, false, false)
+    let out: str = ""
+    for l in data.ENCYCLOPEDIA.lines() {
+        if l.len() > 0 && l.byte(0) == 9 { if reading { let r: view str = l[1..]; out.push(r); out.push("\n") } }
+        else if l.len() == 0 { if reading { out.push("\n") } }
+        else {
+            if reading { break }
+            if l.byte(0) == 126 { let r: view str = l[1..]; if pat(r.to_owned(), want) { denied = true } }
+            else if pat(l.clone(), want) && !denied { matched = true }
+        }
+        if l.len() > 0 && l.byte(0) == 9 { if matched && !reading { reading = true; let r: view str = l[1..]; out.push(r); out.push("\n") }; if !matched { denied = false } }
+    }
+    out
+}
+/// A pattern with stars.
+fn pat(p: str, s: str) -> bool { pat_at(p, 0, s, 0) }
+fn pat_at(p: str, i0: u64, s: str, j0: u64) -> bool {
+    let (i, j) = (i0, j0)
+    while i < p.len() {
+        if p.byte(i) == 42 { while i < p.len() && p.byte(i) == 42 { i += 1 }; if i == p.len() { return true }; while j <= s.len() { if pat_at(p, i, s, j) { return true }; j += 1 }; return false }
+        if j >= s.len() || lower(p.byte(i)) != lower(s.byte(j)) { return false }
+        i += 1
+        j += 1
+    }
+    j == s.len()
+}
+pub fn Game.discoveries(g: Game) -> str {
+    let s: str = ""
+    for c in [k.WEAPON_CLASS, k.ARMOR_CLASS, k.RING_CLASS, k.AMULET_CLASS, k.TOOL_CLASS, k.FOOD_CLASS, k.POTION_CLASS, k.SCROLL_CLASS, k.SPBOOK_CLASS, k.WAND_CLASS, k.GEM_CLASS] {
+        let head = false
+        for t in 1..g.info.len() {
+            let i = t.to_i64()
+            if ot(i).cls != c || g.odesc(i).len() == 0 || !(g.info[t].known || g.info[t].called.len() > 0) { continue }
+            if !head { head = true; if s.len() > 0 { s.push("\n") }; s.push("# ${cap(data.OCLASSES[c.to_u64()].name.clone())}\n") }
+            s.push(if g.info[t].known { "  ${oname(i)} (${g.odesc(i)})\n" } else { "  ${g.odesc(i)}, called ${g.info[t].called}\n" })
+        }
+    }
+    if s.len() == 0 { "You haven't discovered anything yet." } else { s }
+}
+pub fn Game.spell_page(g: Game) -> str {
+    if g.u.spells.len() == 0 { return "You don't know any spells right now." }
+    let s: str = "     Name                 Level  Kind         Fail  Memory\n"
+    for i in 0..g.u.spells.len() {
+        let p = g.u.spells[i]
+        let c: str = ""
+        c.push_byte(spell_letter(i))
+        let left = p.know * 100 / KEEN
+        s.push("$c -  ${pad(oname(p.otyp), 20)} ${pad("${p.level}", 6)} ${pad(skill_name(ot(p.otyp).sub).replace(" spells", ""), 12)} ${pad("${100 - g.cast_chance(p.otyp)}%", 5)} ${if p.know <= 0 { "forgotten" } else { "${max(left, 1)}%" }}\n")
+    }
+    s
+}
+pub fn pad(s: str, n: u64) -> str { let r = s.clone(); while r.len() < n { r.push(" ") }; r }
+pub fn Game.vanquished(g: Game) -> str {
+    let v: Vec<(i64, i64)> = []
+    let total = 0i64
+    for i in 0..g.vit.len() { let n = g.vit[i].died; if n > 0 { v.push((i.to_i64(), n)); total += n } }
+    if v.len() == 0 { return "You have not vanquished anything yet." }
+    // The most dangerous first.
+    for i in 1..v.len() { let j = i; while j > 0 { let (a, _) = v[j]; let (b, _) = v[j - 1]; if mt(a).lvl <= mt(b).lvl { break }; let t = v[j]; v[j] = v[j - 1]; v[j - 1] = t; j -= 1 } }
+    let s: str = ""
+    for (m, n) in v { s.push(if unique(m) { if n == 1 { "  ${the_name(m)}\n" } else { "  ${the_name(m)} ($n times)\n" } } else if n == 1 { "  ${an(mname(m))}\n" } else { "  $n ${plural(mname(m))}\n" }) }
+    s.push("\n$total creature${if total == 1 { "" } else { "s" }} vanquished.\n")
+    let gone = false
+    for i in 0..g.vit.len() { if g.vit[i].gone & k.G_GENOD != 0 { if !gone { gone = true; s.push("\n# Genocided\n") }; s.push("  ${plural(mname(i.to_i64()))}\n") } }
+    s
+}
+fn the_name(m: i64) -> str { if has(mt(m).f2, k.M2_PNAME) { mname(m) } else { the(mname(m)) } }
+/// The levels the hero has seen, with what is remembered about them.
+pub fn Game.overview(g: Game) -> str {
+    let s: str = ""
+    for d in 0..g.dgn.len() {
+        if g.dgn[d].reached == 0 { continue }
+        let rows: Vec<(i64, str)> = []
+        for l in g.away { if l.id.dnum == d.to_i64() && l.visited { rows.push((l.id.dlev, g.level_line(l))) } }
+        if g.lvl.id.dnum == d.to_i64() { rows.push((g.lvl.id.dlev, "${g.level_line(g.lvl)} <- you are here")) }
+        if rows.len() == 0 { continue }
+        for i in 1..rows.len() { let j = i; while j > 0 { let (a, _) = rows[j].clone(); let (b, _) = rows[j - 1].clone(); if a >= b { break }; let t = rows[j].clone(); rows[j] = rows[j - 1].clone(); rows[j - 1] = move t; j -= 1 } }
+        s.push("# ${g.dgn[d].name}\n")
+        for (_, t) in rows { s.push("$t\n") }
+        s.push("\n")
+    }
+    s
+}
+fn Level.count_typ(l: Level, t: i64) -> i64 { let n = 0i64; for q in l.tiles { if q.typ.to_i64() == t && gkind(q.mem) != 0 { n += 1 } }; n }
+fn Game.level_line(g: Game, l: Level) -> str {
+    let s: str = "  Level ${g.depth_of(l.id)}"
+    let v: Vec<str> = []
+    let (f, a, t, k1) = (l.count_typ(k.FOUNTAIN), l.count_typ(k.ALTAR), l.count_typ(k.THRONE), l.count_typ(k.SINK))
+    if f > 0 { v.push(if f == 1 { "a fountain" } else { "fountains" }) }
+    if a > 0 { v.push(if l.has_temple { "a temple" } else if a == 1 { "an altar" } else { "altars" }) }
+    if t > 0 { v.push("a throne") }
+    if k1 > 0 { v.push("a sink") }
+    for m in l.mons { if m.shk is .Some(q) { if m.hp > 0 && q.visits > 0 { let n: str = data.SHOPS[(q.shoptype - k.SHOPBASE).to_u64()].name.clone(); v.push(an(n)) } } }
+    let nm = g.level_name(l.id)
+    if nm == "oracle" { v.push("Delphi") } else if nm == "bigrm" { v.push("a very big room") } else if nm == "rogue" { v.push("a primitive area") } else if nm == "castle" { v.push("the castle") } else if nm == "valley" { v.push("the Valley of the Dead") } else if nm == "minetn" { v.push("Minetown") } else if nm == "minend" { v.push("the bottom of the mines") } else if nm == "medusa" { v.push("Medusa's island") }
+    for q in l.stairs { if q.to.dnum != l.id.dnum && gkind(l.tiles[tix(q.x, q.y)].mem) != 0 { v.push("stairs ${if q.up { "up" } else { "down" }} to ${g.dgn[q.to.dnum.to_u64()].name}") } }
+    for q in l.traps { if q.kind == k.MAGIC_PORTAL && q.seen { v.push("a magic portal") } }
+    for i in 0..v.len() { s.push(if i == 0 { ": " } else { ", " }); s.push(v[i]) }
+    if l.note.len() > 0 { s.push(" - \"${l.note}\"") }
+    s
+}
+
+// ---- sessions ---------------------------------------------------------------------------
+
+/// A game being played: the game before the current command, the answers given to it so far, and
+/// the question it is waiting on. Commands are run again from the start with each new answer, so
+/// a half-finished command can always be called off or saved around.
+pub struct Session { base: Game = Game {}, now: Game = Game {}, order: Order = Order {}, last: Order = Order {}, lastans: Vec<Answer> = [], answers: Vec<Answer> = [], ask: Option<Ask> = .None, over: bool = false }
+
+pub fn open_session(move g: Game) -> Session {
+    g.vision_stale = true
+    g.look_around()
+    g.refresh()
+    Session { base: g.clone(), over: g.over is .Some(_), now: move g }
+}
+pub fn Session.run(mut s: Session, o: Order) {
+    if s.over || s.ask is .Some(_) { return }
+    if o.op == OP_AGAIN {
+        if s.last.op == 0 { return }
+        s.order = s.last.clone()
+        s.answers = s.lastans.clone()
+        s.go()
+        return
+    }
+    s.order = o.clone()
+    s.answers = []
+    s.go()
+}
+pub fn Session.answer(mut s: Session, move a: Answer) {
+    if s.ask is .None { return }
+    s.answers.push(move a)
+    s.go()
+}
+/// Calls off the command that is asking.
+pub fn Session.cancel(mut s: Session) { if s.ask is .Some(_) { s.answer(.Cancel) } }
+fn Session.go(mut s: Session) {
+    s.ask = .None
+    let g = s.base.clone()
+    g.answers = s.answers.clone()
+    g.answered = 0
+    match try g.perform(s.order) {
+        .Ok(_) => (),
+        .Err(e) => match e {
+            .Need(q) => { g.refresh(); s.now = move g; s.ask = .Some(q); return }
+            .Over => s.over = true,
+        }
+    }
+    g.answers = []
+    g.answered = 0
+    g.refresh()
+    if s.order.op != OP_STEP { s.last = s.order.clone(); s.lastans = s.answers.clone() }
+    s.answers = []
+    s.now = g.clone()
+    s.base = move g
+    s.base.leaves = []
+}
+
+/// The word to look up for something carried: its true name only once it is known.
+pub fn Game.known_word(g: Game, o: Obj) -> str {
+    if o.art > 0 && o.known { return arti(o.art).name }
+    if (o.otyp == k.CORPSE || o.otyp == k.STATUE || o.otyp == k.FIGURINE) && o.mnum >= 0 { return mname(o.mnum) }
+    if g.knows(o.otyp) || g.odesc(o.otyp).len() == 0 { oname(o.otyp) } else { g.odesc(o.otyp) }
+}
+/// The word to look up for what is seen at a square.
+pub fn Game.subject(g: Game, x: i64, y: i64) -> str {
+    if x == g.u.x && y == g.u.y { return if g.poly() { mname(g.form()) } else { g.role_name() } }
+    let w = if g.screen.len() > 0 { g.screen[tix(x, y)] } else { 0 }
+    let i = gidx(w)
+    match gkind(w) {
+        G_MON | G_PET | G_PEACE | G_SENSED => { if g.mon_at(x, y) is .Some(m) { if g.lvl.mons[m].ap == 0 { return mname(g.lvl.mons[m].num) } }; mname(i) }
+        G_OBJ => if g.top_obj(x, y) is .Some(j) { g.known_word(g.lvl.objs[j]) } else { g.odesc(i) },
+        G_CORPSE | G_STATUE => mname(i),
+        G_ALTAR => "altar",
+        G_SYM => { if g.trap_at(x, y) is .Some(t) { if g.lvl.traps[t].seen { return trap_name(g.lvl.traps[t].kind) } }; data.SYMS[i.to_u64()].name.clone() }
+        _ => "darkness",
+    }
+}

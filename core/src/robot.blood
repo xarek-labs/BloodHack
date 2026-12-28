@@ -1,0 +1,124 @@
+/// A robot player, for finding mistakes: it explores, fights and goes down, and now and then
+/// does something at random. 2026-12-28; see LICENSE.
+namespace nh
+
+pub struct Robot { rng: Game = Game {}, wild: i64 = 10, turns: i64 = 0, log: str = "" }
+
+fn Robot.r(mut b: Robot, n: i64) -> i64 { b.rng.rn2(n) }
+/// Something sensible or not to say to a question.
+pub fn Robot.reply(mut b: Robot, q: Ask, g: Game) -> Answer {
+    match q {
+        .Item { lets, hands, .. } => {
+            let n = lets.len().to_i64()
+            if b.r(12) == 0 { return .Cancel }
+            if hands && b.r(4) == 0 { return .Item { let_: 45, n: 0 } }
+            if n == 0 { if g.inv.len() == 0 { return .Cancel }; let i = b.r(g.inv.len().to_i64()).to_u64(); return .Item { let_: g.inv[i].let_, n: 0 } }
+            let i = b.r(n).to_u64()
+            .Item { let_: lets[i], n: if b.r(5) == 0 { 1 } else { 0 } }
+        }
+        .Dir { .. } => { let d = b.r(11); if d < 8 { .Dir { dx: dx(d), dy: dy(d), dz: 0 } } else if d == 8 { .Dir { dx: 0, dy: 0, dz: 0 } } else { .Dir { dx: 0, dy: 0, dz: if d == 9 { - 1 } else { 1 } } } }
+        .Yn { prompt, choices, .. } => { if b.wild < 10 && (prompt.contains("pray") || prompt.contains("eat")) { return .Key(121) }; let i = b.r(choices.len().to_i64()).to_u64(); if choices.len() == 0 { .Key(121) } else { .Key(choices.byte(i)) } }
+        .Menu { items, multi, .. } => {
+            let v: Vec<i64> = []
+            for c in items { if !c.header && c.id != 0 && b.r(if multi { 2 } else { items.len().to_i64() }) == 0 { v.push(c.id); v.push(0); if !multi { break } } }
+            if v.len() == 0 { return .Cancel }
+            .Picks(v)
+        }
+        .Text { .. } => { let t: Vec<str> = ["Elbereth", "newt", "2 blessed scrolls of genocide", "blessed +3 gray dragon scale mail", "x", "", "Fido", "long sword", "cursed figurine of an archon", "5", "wand of digging", "7 cursed scrolls of create monster", "h", "blessed magic marker", "uncursed bag of holding", "statue of a minotaur", "teleportation"]; let i = b.r(t.len().to_i64()).to_u64(); .Text(t[i].clone()) }
+        .Where { .. } => if b.r(3) == 0 { .Where { x: 1 + b.r(COLNO - 1), y: b.r(ROWNO) } } else { .Where { x: clamp(g.u.x + b.r(9) - 4, 1, COLNO - 1), y: clamp(g.u.y + b.r(9) - 4, 0, ROWNO - 1) } },
+        .Page { .. } => .Ok,
+    }
+}
+/// What to do next.
+pub fn Robot.next(mut b: Robot, g: Game) -> Order {
+    if b.r(100) < b.wild {
+        let v: Vec<i64> = []
+        for c in COMMANDS { if c.op < OP_BAG && c.op != OP_QUIT || c.op > 89 && g.opts.wizard { v.push(c.op) } }
+        let i = b.r(v.len().to_i64()).to_u64()
+        return Order { op: v[i], n: if b.r(6) == 0 { b.r(20) } else { 0 } }
+    }
+    let foes = g.enemies()
+    if g.hp_now() * 3 < g.hp_max() && g.u.prayer < 100 && b.r(3) == 0 { return Order { op: OP_PRAY } }
+    for (id, d) in foes { if d <= 1 { if g.mon_i(id) is .Some(i) { return Order { op: OP_FIGHT, dx: sgn(g.lvl.mons[i].x - g.u.x), dy: sgn(g.lvl.mons[i].y - g.u.y) } } } }
+    if foes.len() > 0 { let (id, _) = foes[0]; if b.r(3) != 0 { if g.mon_i(id) is .Some(i) { return Order { op: OP_STEP, dx: sgn(g.lvl.mons[i].x - g.u.x), dy: sgn(g.lvl.mons[i].y - g.u.y) } } } }
+    if g.u.hstate >= 3 && g.u.prayer < 200 && g.u.luck >= 0 && b.r(2) == 0 { return Order { op: OP_PRAY } }
+    if g.u.hstate >= 2 && b.r(2) == 0 { return Order { op: OP_EAT } }
+    if g.top_obj(g.u.x, g.u.y) is .Some(_) && b.r(4) == 0 { return Order { op: OP_PICKUP } }
+    let last = if g.msgs.len() > 0 { g.msgs[g.msgs.len() - 1].text.clone() } else { "" }
+    if last.starts_with("Nothing more") { return if last.contains("Press") { Order { op: OP_DOWN } } else if b.r(3) == 0 { Order { op: OP_SEARCH, n: 10 } } else { let d = b.r(8); Order { op: OP_RUN, dx: dx(d), dy: dy(d) } } }
+    if g.stair_at(g.u.x, g.u.y) is .Some(s) { if !s.up && b.r(3) != 0 { return Order { op: OP_DOWN } } }
+    let z = b.r(20)
+    if z == 0 { let d = b.r(8); return Order { op: OP_RUN, dx: dx(d), dy: dy(d) } }
+    if z == 1 { return Order { op: OP_DOWN } }
+    if z == 2 { return Order { op: OP_REST } }
+    if z == 3 { let d = b.r(8); return Order { op: OP_KICK, dir: d } }
+    Order { op: OP_EXPLORE }
+}
+/// Checks that nothing about the game has come apart.
+pub fn Game.sound(g: Game) -> str {
+    if !isok(g.u.x, g.u.y) { return "hero off the map at ${g.u.x},${g.u.y}" }
+    if g.u.at != g.lvl.id { return "hero and level disagree" }
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp <= 0 { continue }
+        let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+        if !isok(x, y) { return "${mname(g.lvl.mons[i].num)} off the map at $x,$y" }
+        if x == g.u.x && y == g.u.y && g.lvl.mons[i].id != g.u.steed && !(g.u.swallowed && g.u.stuck == g.lvl.mons[i].id) { return "${mname(g.lvl.mons[i].num)} shares the hero's square" }
+        for j in i + 1..g.lvl.mons.len() { if g.lvl.mons[j].hp > 0 && g.lvl.mons[j].x == x && g.lvl.mons[j].y == y { return "${mname(g.lvl.mons[i].num)} and ${mname(g.lvl.mons[j].num)} share $x,$y" } }
+        for o in g.lvl.mons[i].inv { if o.quan < 1 { return "${mname(g.lvl.mons[i].num)} has ${o.quan} of ${oname(o.otyp)}" } }
+    }
+    let used = Vec.filled<bool>(256, false)
+    for o in g.inv {
+        if o.quan < 1 { return "carrying ${o.quan} of ${oname(o.otyp)}" }
+        if o.let_ == 0 { return "no letter for ${oname(o.otyp)}" }
+        if used[o.let_.to_u64()] && o.let_ != 35 { return "two things share a letter" }
+        used[o.let_.to_u64()] = true
+    }
+    let worn: i64 = 0
+    for o in g.inv { if o.worn & worn & ~(k.W_WEP | k.W_QUIVER | k.W_SWAPWEP) != 0 { return "two things worn in one place" }; worn |= o.worn }
+    for o in g.lvl.objs { if !isok(o.x, o.y) { return "${oname(o.otyp)} off the map at ${o.x},${o.y}" }; if o.quan < 1 { return "${o.quan} of ${oname(o.otyp)} on the floor" }; if o.cls == 0 || o.otyp == 0 { return "a nothing on the floor" } }
+    if g.u.hp > g.u.hpmax { return "more hit points than the maximum" }
+    ""
+}
+/// Plays one game to its end or for `cmds` commands. Gives a report, starting with "BAD" if
+/// something was wrong.
+pub fn robot_game(seed: u64, cmds: i64, wild: i64, wizard: bool, chatty: bool, deep: bool) -> str {
+    let b = Robot { wild }
+    b.rng.seed_rng(seed + 1000003)
+    let role = (seed % data.ROLES.len()).to_i64()
+    let s = open_session(new_game(seed, Setup { name: "Robot", role }, Options { wizard, confirm: false }, (seed % 8).to_i64(), seed % 13 == 0, seed % 2 == 0))
+    let out: str = ""
+    let seen = s.now.msgs.len()
+    let done: i64 = 0
+    while done < cmds {
+        if s.over { break }
+        done += 1
+        if deep && done % 60 == 1 && s.ask is .None {
+            let g = s.base.clone()
+            g.u.hpmax = 400; g.u.hp = 400; g.u.level = 14; g.u.levelmax = 14; g.u.enmax = 200; g.u.en = 200; g.u.hunger = 900; g.u.hstate = 1; g.u.poly = - 1
+            for t in 1..k.LAST_PROP + 1 { g.set_timeout(t, 0) }
+            for _ in 0..3 { let q = g.mkobj(0, true); if !g.inv_full() && q.otyp != k.BOULDER && q.otyp != k.STATUE { let _ = g.addinv(move q) } }
+            let d = b.r(g.dgn.len().to_i64())
+            let to = LevId { dnum: d, dlev: 1 + b.r(g.dgn[d.to_u64()].levels) }
+            let r = try g.goto_level(to, GO_RANDOM)
+            if r.ok() is .Some(_) { g.refresh(); s = open_session(move g) }
+        }
+        let o = b.next(s.now)
+        s.run(o)
+        let asks: i64 = 0
+        while s.ask is .Some(q) { asks += 1; if asks > 40 { s.cancel(); if asks > 60 { return "BAD seed $seed: op ${o.op} keeps asking\n$out" }; continue }; let a = b.reply(q, s.now); s.answer(move a) }
+        let bad = s.now.sound()
+        if bad.len() > 0 { return "${if chatty { draw(s.now) } else { "" }}BAD seed $seed command $done op ${o.op} turn ${s.now.moves} level ${s.now.lvl.id.dnum}:${s.now.lvl.id.dlev} ${s.now.lvl.script} ${s.now.lvl.err}: $bad\n${tail(s.now)}" }
+        if chatty { let n = s.now.msgs.len(); let from = if seen < n { seen } else { n }; for i in from..n { out.push("[${s.now.moves}] ${s.now.msgs[i].text}\n") }; seen = n }
+    }
+    let e: str = if s.now.over is .Some(q) { q.text.clone() } else { "still alive" }
+    if chatty { s.now.refresh(); out.push(draw_screen(s.now)); for d in 0..8i64 { let (x, y) = (s.now.u.x + dx(d), s.now.u.y + dy(d)); if isok(x, y) { out.push("  ${dx(d)},${dy(d)}: ${s.now.describe(x, y)} mem ${gkind(s.now.lvl.tiles[tix(x, y)].mem)}:${gidx(s.now.lvl.tiles[tix(x, y)].mem)} typ ${s.now.typ(x, y)} near ${s.now.lvl.tiles[tix(x, y)].near} reach ${s.now.walkable_known(x, y)}\n") } }; out.push("explore: ${if s.now.next_goal() is .Some((p, _)) { "${p.x},${p.y}" } else { "none" }} of ${s.now.reachable().len()}\n"); out.push(s.now.dump_level()) }
+    "${out}seed $seed ${s.now.role_name()}: $done commands, turn ${s.now.moves}, level ${s.now.u.level}, depth ${s.now.deepest()}, ${e}"
+}
+fn tail(g: Game) -> str { let s: str = ""; let n = g.msgs.len(); for i in (if n > 12 { n - 12 } else { 0 })..n { s.push("  ${g.msgs[i].text}\n") }; s }
+/// The map as the hero sees it, for tests.
+pub fn draw_screen(g: Game) -> str {
+    let s: str = ""
+    for y in 0..ROWNO { for x in 0..COLNO { let w = if g.screen.len() > 0 { g.screen[tix(x, y)] } else { 0 }; let i = gidx(w); let c: u8 = match gkind(w) { G_HERO => 64, G_MON | G_PET | G_PEACE | G_SENSED => data.MCLASSES[mt(i).sym.to_u64()].ch.to_u8(), G_OBJ => data.OCLASSES[ot(i).cls.to_u64()].ch.to_u8(), G_CORPSE => 37, G_STATUE => 39, G_SYM => data.SYMS[i.to_u64()].ch.to_u8(), G_ALTAR => 95, G_UNSEEN => 73, 0 => 32, _ => 63 }; s.push_byte(c) }; s.push("\n") }
+    s
+}
+fn Game.dump_level(g: Game) -> str { draw(g) }

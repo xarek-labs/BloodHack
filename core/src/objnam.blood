@@ -1,0 +1,279 @@
+/// What objects are called, given what the hero knows about them.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+pub fn Game.odesc(g: Game, otyp: i64) -> str {
+    let d = g.info[otyp.to_u64()].desc
+    let s = data.OBJ_DESCS[d.to_u64()].clone()
+    if s.len() > 0 { s } else { oname(otyp) }
+}
+pub fn Game.knows(g: Game, otyp: i64) -> bool { g.info[otyp.to_u64()].known }
+/// Marks a type as identified.
+pub fn Game.learn(mut g: Game, otyp: i64) {
+    let i = otyp.to_u64()
+    if g.info[i].known { return }
+    g.info[i].known = true
+    g.info[i].seen = true
+    g.exercise(k.A_WIS, true)
+}
+/// Fully identifies one object.
+pub fn Game.identify(mut g: Game, mut o: Obj) {
+    g.learn(o.otyp)
+    o.known = true; o.dknown = true; o.bknown = true; o.rknown = true
+    if o.is_container() { o.cknown = true; o.lknown = true }
+}
+pub fn Obj.fully_known(o: Obj, g: Game) -> bool {
+    if !o.known || !o.dknown || !o.bknown || !g.knows(o.otyp) { return false }
+    if o.is_container() && !o.cknown { return false }
+    o.rknown || !(o.cls == k.ARMOR_CLASS || o.is_weapon())
+}
+
+pub fn monster_of(m: i64) -> str { let n = mname(m); if has(mt(m).f2, k.M2_PNAME) { n } else if has(mt(m).geno, k.G_UNIQ) { "the $n" } else { an(n) } }
+priv fn called(base: str, by: str) -> str { "$base called $by" }
+
+/// The bare name, in the plural when there are several.
+pub fn Game.xname(g: Game, o: Obj) -> str {
+    let i = o.otyp.to_u64()
+    let nn = g.info[i].known
+    let un = g.info[i].called.clone()
+    let real = oname(o.otyp)
+    let dn = g.odesc(o.otyp)
+    let t = o.t()
+    let dk = o.dknown && !g.blind() || o.dknown
+    // Role-flavoured names.
+    if g.is_role(k.PM_SAMURAI) {
+        match o.otyp { k.SHORT_SWORD => real = "wakizashi", k.BROADSWORD => real = "ninja-to", k.FLAIL => real = "nunchaku", k.GLAIVE => real = "naginata", k.LOCK_PICK => real = "osaku", k.WOODEN_HARP => real = "koto", k.KNIFE => real = "shito", k.PLATE_MAIL => real = "tanko", k.HELMET => real = "kabuto", k.LEATHER_GLOVES => real = "yugake", k.FOOD_RATION => real = "gunyoki", k.POT_BOOZE => real = "sake", _ => () }
+        if !t.known && o.cls != k.ARMOR_CLASS && o.cls != k.POTION_CLASS {} else if t.known { dn = real.clone() }
+    }
+    if o.art > 0 && o.dknown && nn && o.name.len() > 0 && (o.is_quest_art() || o.name == arti(o.art).name) { return the_art(o.name) }
+    let b: str = match o.cls {
+        k.AMULET_CLASS => if !dk { "amulet" } else if o.otyp == k.AMULET_OF_YENDOR || o.otyp == k.FAKE_AMULET_OF_YENDOR { if o.known { real.clone() } else { dn.clone() } } else if nn { real.clone() } else if un.len() > 0 { called("amulet", un) } else { "$dn amulet" },
+        k.WEAPON_CLASS | k.VENOM_CLASS | k.TOOL_CLASS => {
+            let r: str = if o.otyp == k.LENSES { "pair of " } else { "" }
+            if o.poisoned && o.cls == k.WEAPON_CLASS { r.push("poisoned ") }
+            if !dk { r.push(dn) } else if nn { r.push(real) } else if un.len() > 0 { r.push(called(dn, un)) } else { r.push(dn) }
+            if o.otyp == k.FIGURINE && o.mnum >= 0 { r.push(" of ${monster_of(o.mnum)}") }
+            r
+        }
+        k.ARMOR_CLASS => {
+            if o.otyp >= k.GRAY_DRAGON_SCALES && o.otyp <= k.YELLOW_DRAGON_SCALES { "set of $real" }
+            else {
+                let r: str = if t.sub == k.ARM_BOOTS || t.sub == k.ARM_GLOVES { "pair of " } else { "" }
+                if nn { r.push(real) } else if un.len() > 0 { r.push(called(match t.sub { k.ARM_BOOTS => "boots", k.ARM_GLOVES => "gloves", k.ARM_HELM => "helmet", k.ARM_CLOAK => "cloak", k.ARM_SHIELD => "shield", _ => "armor" }, un)) } else { r.push(dn) }
+                r
+            }
+        }
+        k.FOOD_CLASS => {
+            if o.otyp == k.SLIME_MOLD { g.opts.fruit.clone() }
+            else if o.otyp == k.CORPSE && o.mnum >= 0 { if has(mt(o.mnum).f2, k.M2_PNAME) { "${s_suffix(mname(o.mnum))} corpse" } else { "${mname(o.mnum)} corpse" } }
+            else if o.otyp == k.EGG && o.mnum >= 0 && o.known { "${mname(o.mnum)} egg" }
+            else if o.otyp == k.TIN && o.known { if o.spe == 1 { "tin of spinach" } else if o.mnum < 0 { "empty tin" } else if f_vegetarian(o.mnum) { "tin of ${mname(o.mnum)}" } else { "tin of ${mname(o.mnum)} meat" } }
+            else { real.clone() }
+        }
+        k.ROCK_CLASS => if o.otyp == k.STATUE && o.mnum >= 0 { "statue of ${monster_of(o.mnum)}" } else { real.clone() },
+        k.BALL_CLASS => "heavy iron ball",
+        k.POTION_CLASS => {
+            let r: str = if dk && o.ero > 0 { "diluted " } else { "" }
+            if !dk { r.push("potion") }
+            else if nn { r.push("potion of "); if o.otyp == k.POT_WATER && o.bknown && (o.blessed || o.cursed) { r.push(if o.blessed { "holy " } else { "unholy " }) }; r.push(real) }
+            else if un.len() > 0 { r.push(called("potion", un)) }
+            else { r.push("$dn potion") }
+            r
+        }
+        k.SCROLL_CLASS => if !dk { "scroll" } else if nn { "scroll of $real" } else if un.len() > 0 { called("scroll", un) } else if t.magic { "scroll labeled $dn" } else { "$dn scroll" },
+        k.WAND_CLASS => if !dk { "wand" } else if nn { "wand of $real" } else if un.len() > 0 { called("wand", un) } else { "$dn wand" },
+        k.SPBOOK_CLASS => if o.otyp == k.SPE_NOVEL { if nn { real.clone() } else { "$dn book" } } else if !dk { "spellbook" } else if nn { if o.otyp == k.SPE_BOOK_OF_THE_DEAD { real.clone() } else { "spellbook of $real" } } else if un.len() > 0 { called("spellbook", un) } else { "$dn spellbook" },
+        k.RING_CLASS => if !dk { "ring" } else if nn { "ring of $real" } else if un.len() > 0 { called("ring", un) } else { "$dn ring" },
+        k.GEM_CLASS => {
+            let rock = if t.mat == k.MINERAL { "stone" } else { "gem" }
+            if !dk { rock } else if !nn { if un.len() > 0 { called(rock, un) } else { "$dn $rock" } }
+            else if t.mat == k.GEMSTONE && (o.otyp == k.DILITHIUM_CRYSTAL || o.otyp == k.RUBY || o.otyp == k.DIAMOND || o.otyp == k.SAPPHIRE || o.otyp == k.BLACK_OPAL || o.otyp == k.EMERALD || o.otyp == k.OPAL) { real.clone() }
+            else if t.mat == k.GEMSTONE { "$real stone" } else { real.clone() }
+        }
+        _ => real.clone(),
+    }
+    if o.quan != 1 { b = plural(b) }
+    if o.name.len() > 0 && dk { b = "$b named ${o.name}" }
+    b
+}
+fn the_art(n: str) -> str { if n.starts_with("The ") { let v: view str = n[4..]; "the $v" } else { n.clone() } }
+
+/// The full description used in lists: count, blessing, wear, enchantment and use.
+pub fn Game.doname(g: Game, o: Obj) -> str {
+    let x = g.xname(o)
+    let p: str = ""
+    if o.is_container() && o.cknown && o.contents.len() == 0 { p.push("empty ") }
+    if o.bknown && o.cls != k.COIN_CLASS && !(o.otyp == k.POT_WATER && g.knows(k.POT_WATER) && (o.blessed || o.cursed)) {
+        if o.cursed { p.push("cursed ") } else if o.blessed { p.push("blessed ") }
+        else if !(o.known && o.t().charged && o.cls != k.ARMOR_CLASS && o.cls != k.RING_CLASS) && !g.is_role(k.PM_CLERIC) { p.push("uncursed ") }
+    }
+    if o.is_box() && o.lknown { p.push(if o.broken { "broken " } else if o.locked { "locked " } else { "unlocked " }) }
+    if o.greased { p.push("greased ") }
+    let tail: str = ""
+    let w = o.worn
+    let erod = if o.can_erode() { erosion_words(o) } else { "" }
+    match o.cls {
+        k.ARMOR_CLASS => {
+            p.push(erod)
+            if o.known { p.push(signed(o.spe)) }
+            if w & W_ARMOR != 0 { tail.push(" (being worn)") }
+        }
+        k.WEAPON_CLASS => { p.push(erod); if o.known { p.push(signed(o.spe)) } }
+        k.AMULET_CLASS => if w & k.W_AMUL != 0 { tail.push(" (being worn)") },
+        k.TOOL_CLASS => {
+            if w & k.W_TOOL != 0 { tail.push(" (being worn)") }
+            if o.is_weptool() { p.push(erod); if o.known { p.push(signed(o.spe)) } }
+            else if o.otyp == k.CANDELABRUM_OF_INVOCATION { tail.push(if o.spe == 0 { " (no candles attached)" } else { " (${o.spe} of 7 candle${if o.spe == 1 { "" } else { "s" }}${if o.lit { ", lit" } else { " attached" }})" }) }
+            else if o.lit { tail.push(" (lit)") }
+            else if o.is_candle() && o.age < (if o.otyp == k.WAX_CANDLE { 400 } else { 200 }) { p.push("partly used ") }
+            if o.known && o.t().charged && !o.is_weptool() { tail.push(" (${o.recharged}:${o.spe})") }
+        }
+        k.WAND_CLASS => if o.known { tail.push(" (${o.recharged}:${o.spe})") },
+        k.POTION_CLASS => if o.lit { tail.push(" (lit)") },
+        k.RING_CLASS => {
+            if o.known && o.t().charged { p.push(signed(o.spe)) }
+            if w & k.W_RINGR != 0 { tail.push(" (on right hand)") }
+            if w & k.W_RINGL != 0 { tail.push(" (on left hand)") }
+        }
+        k.FOOD_CLASS => {
+            if o.eaten > 0 { p.push("partly eaten ") }
+            if o.otyp == k.EGG && o.known && o.spe == 1 { tail.push(" (laid by you)") }
+        }
+        _ => (),
+    }
+    if w & k.W_WEP != 0 {
+        if o.quan != 1 || !o.is_weapon() { tail.push(" (wielded)") }
+        else if o.bimanual() { tail.push(" (weapon in hands)") } else { tail.push(" (weapon in hand)") }
+    }
+    if w & k.W_SWAPWEP != 0 { tail.push(if g.u.twoweap { " (wielded in other hand)" } else { " (alternate weapon; not wielded)" }) }
+    if w & k.W_QUIVER != 0 { tail.push(if o.is_ammo() && o.cls == k.WEAPON_CLASS { " (in quiver)" } else if o.is_ammo() { " (in quiver pouch)" } else { " (at the ready)" }) }
+    if o.is_container() && o.cknown && o.contents.len() > 0 { tail.push(" containing ${o.contents.len()} item${if o.contents.len() == 1 { "" } else { "s" }}") }
+    if o.unpaid && o.price > 0 { tail.push(" (unpaid, ${o.price * o.quan} zm)") }
+    else if o.price > 0 && !o.unpaid && o.let_ == 0 { tail.push(" (for sale, ${o.price * o.quan} zm)") }
+    let full: str = "$p$x$tail"
+    if o.quan != 1 { return "${o.quan} $full" }
+    if o.art > 0 && !x.starts_with("the ") && p.len() == 0 && x == o.name { return full }
+    if o.art > 0 && (x.starts_with("the ") || x == o.name) { let bare: view str = if x.starts_with("the ") { x[4..] } else { x[0..] }; return "the $p$bare$tail" }
+    if o.t().unique && o.known || o.otyp == k.AMULET_OF_YENDOR && o.known { return "the $full" }
+    if x == "ice" { return full }
+    an(full)
+}
+priv fn signed(n: i64) -> str { if n < 0 { "$n " } else { "+$n " } }
+pub fn erosion_words(o: Obj) -> str {
+    let r: str = ""
+    if o.ero > 0 { r.push(match o.ero { 2 => "very ", 3 => "thoroughly ", _ => "" }); r.push(if o.rusts() { "rusty " } else if o.t().mat == k.GLASS { "cracked " } else { "burnt " }) }
+    if o.ero2 > 0 { r.push(match o.ero2 { 2 => "very ", 3 => "thoroughly ", _ => "" }); r.push(if o.corrodes() { "corroded " } else { "rotted " }) }
+    if o.rknown && o.proof { r.push(if o.rusts() { "rustproof " } else if o.corrodes() { "corrodeproof " } else if o.flammable() { "fireproof " } else { "" }) }
+    r
+}
+/// "your long sword", "the 3 arrows", ...
+pub fn Game.yname(g: Game, o: Obj) -> str { let x = g.xname(o); if o.art > 0 && (x == o.name || x.starts_with("the ")) { x } else { "your $x" } }
+pub fn Game.tname(g: Game, o: Obj) -> str { let x = g.xname(o); if o.art > 0 && x == o.name { x } else { the_always(x) } }
+pub fn the_always(s: str) -> str { if s.starts_with("the ") { s.clone() } else { "the $s" } }
+/// "Your long sword glows" needs a verb that agrees with the count.
+pub fn Obj.v(o: Obj, verb: str) -> str { if o.quan == 1 { vs(verb) } else { verb.clone() } }
+pub fn Game.one_of(g: Game, o: Obj) -> str { let c = o.clone(); c.quan = 1; g.xname(c) }
+/// A name for a stack of one or more as it would be read aloud: "a dagger", "3 darts".
+pub fn Game.aname(g: Game, o: Obj) -> str { let x = g.xname(o); if o.quan != 1 { "${o.quan} $x" } else if o.art > 0 { the_always(x) } else { an(x) } }
+
+priv const ODD: [str; 12] = ["ultraviolet", "infrared", "bluish-orange", "reddish-green", "dark white", "light black", "sky blue-pink", "indigo-chartreuse", "plaid", "polka-dotted", "paisley", "fuchsia"]
+/// Colours for the light effects of blessed and cursed things.
+pub fn Game.hcolor(mut g: Game, c: str) -> str {
+    if !g.hallu() { return c.clone() }
+    ODD[g.rn2(12).to_u64()].clone()
+}
+
+/// Reads a wish such as "3 blessed +2 silver dragon scale mail".
+pub fn Game.read_wish(mut g: Game, text: str) -> Option<Obj> {
+    let s: str = text.trim().clone()
+    let n: i64 = 0; let bless: i64 = 0; let spe: Option<i64> = .None; let proof = false; let poison = false; let greased = false; let eaten = false
+    let mon: i64 = - 1
+    for _ in 0..24 {
+        let cut: Option<str> = .None
+        for w in ["a ", "an ", "the ", "blessed ", "holy ", "cursed ", "unholy ", "uncursed ", "rustproof ", "fireproof ", "corrodeproof ", "erodeproof ", "rotproof ", "poisoned ", "greased ", "partly eaten ", "pair of ", "set of ", "historic ", "empty "] {
+            if s.starts_with(w) {
+                match w { "blessed " | "holy " => bless = 1, "cursed " | "unholy " => bless = - 1, "rustproof " | "fireproof " | "corrodeproof " | "erodeproof " | "rotproof " => proof = true, "poisoned " => poison = true, "greased " => greased = true, "partly eaten " => eaten = true, _ => () }
+                let r: view str = s[w.len()..]
+                cut = .Some(r.to_owned())
+                break
+            }
+        }
+        if cut is .Some(r) { s = r.clone(); continue }
+        if s.len() > 0 && (s.byte(0) == '+' || s.byte(0) == '-' || s.byte(0) >= '0' && s.byte(0) <= '9') {
+            let sp = s.find(" ") ?? s.len()
+            let word: view str = s[0..sp]
+            let sign: i64 = if word.byte(0) == '-' { - 1 } else { 1 }
+            let digits: view str = if word.byte(0) == '+' || word.byte(0) == '-' { word[1..] } else { word[0..] }
+            let v = std.num.parse_i64(digits) ?? 0
+            if word.byte(0) == '+' || word.byte(0) == '-' { spe = .Some(v * sign) } else { n = v }
+            let r: view str = if sp < s.len() { s[sp + 1..] } else { s[sp..] }
+            s = r.to_owned()
+            continue
+        }
+        break
+    }
+    if s.ends_with(" gold pieces") || s == "gold" || s == "gold pieces" || s == "gold piece" { let o = g.mksobj(k.GOLD_PIECE, false, false); o.quan = clamp(if n > 0 { n } else { 1 }, 1, if g.opts.wizard { 100000 } else { 5000 }); return .Some(o) }
+    // Artifacts by name.
+    for i in 1..data.ARTS.len().to_i64() {
+        let a = arti(i)
+        let bare: view str = if a.name.starts_with("The ") { a.name[4..] } else { a.name[0..] }
+        if same_words(s, a.name) || same_words(s, bare) {
+            let o = g.mksobj(a.otyp, true, false)
+            if g.arts[i.to_u64()] || (g.artifacts_made() > 1 && g.rn2(g.artifacts_made()) > 1) { g.pline("For a moment, you feel something in your hands, but it disappears!"); return .None }
+            o.art = i; o.name = a.name.clone(); o.quan = 1
+            g.arts[i.to_u64()] = true
+            if spe is .Some(v) { o.spe = min(v, g.rnd(5)) }
+            return .Some(o)
+        }
+    }
+    let want = s.clone()
+    for (pre, t) in [("statue of ", k.STATUE), ("figurine of ", k.FIGURINE), ("tin of ", k.TIN)] {
+        if want.starts_with(pre) { let r: view str = want[pre.len()..]; mon = g.name_to_mon(r); if mon >= 0 { want = oname(t) } }
+    }
+    if want.ends_with(" corpse") || want.ends_with(" corpses") { mon = g.name_to_mon(want[0..(want.find(" corpse") ?? 0)]); if mon >= 0 { want = "corpse" } }
+    if want.ends_with(" egg") || want.ends_with(" eggs") { mon = g.name_to_mon(want[0..(want.find(" egg") ?? 0)]); if mon >= 0 { want = "egg" } }
+    let cls: i64 = 0
+    for (pre, c) in [("scroll of ", k.SCROLL_CLASS), ("scrolls of ", k.SCROLL_CLASS), ("potion of ", k.POTION_CLASS), ("potions of ", k.POTION_CLASS), ("wand of ", k.WAND_CLASS), ("ring of ", k.RING_CLASS), ("spellbook of ", k.SPBOOK_CLASS), ("amulet of ", 0)] {
+        if want.starts_with(pre) && c != 0 { cls = c; let r: view str = want[pre.len()..]; want = r.to_owned(); break }
+    }
+    let hit: i64 = - 1
+    for i in k.FIRST_OBJECT..k.NUM_OBJECTS {
+        let nm = oname(i)
+        if nm.len() == 0 || (cls != 0 && ot(i).cls != cls) { continue }
+        if same_words(want, nm) || same_words(want, plural(nm)) || g.knows(i) && same_words(want, g.odesc(i)) { hit = i; break }
+    }
+    if hit < 0 && same_words(want, g.opts.fruit) { hit = k.SLIME_MOLD }
+    if hit < 0 { return .None }
+    if ot(hit).nowish && !g.opts.wizard {
+        match hit { k.AMULET_OF_YENDOR => hit = k.FAKE_AMULET_OF_YENDOR, k.CANDELABRUM_OF_INVOCATION => hit = k.TALLOW_CANDLE, k.BELL_OF_OPENING => hit = k.BELL, k.SPE_BOOK_OF_THE_DEAD => hit = k.SPE_BLANK_PAPER, k.MAGIC_LAMP => hit = k.OIL_LAMP, _ => return .None }
+    }
+    let o = g.mksobj(hit, true, false)
+    if mon >= 0 { if !has(mt(mon).geno, k.G_UNIQ) || g.opts.wizard { o.mnum = mon; if hit == k.CORPSE { g.start_rot(mut o) }; o.contents = [] } }
+    if n > 0 && o.t().merge && (n < g.rnd(6) || n <= 7 && o.is_candle() || n <= 20 && (o.is_ammo() || o.is_missile()) || g.opts.wizard) { o.quan = n }
+    if spe is .Some(v) { if o.t().charged { let c = clamp(v, - 20, 20); if c > g.rnd(5) && c > o.spe { c = 0 }; if c > 2 && g.luck() < 0 { c = - c }; if o.cls != k.WAND_CLASS || c < o.spe { o.spe = c } } }
+    if bless > 0 { if g.luck() < 0 { o.curse() } else { o.bless() } } else if bless < 0 { o.curse() } else { o.blessed = o.blessed && g.luck() >= 0 }
+    if proof && o.can_erode() { o.proof = g.luck() >= 0; o.ero = 0; o.ero2 = 0 }
+    if poison && o.is_weapon() && o.t().merge { o.poisoned = g.luck() >= 0 }
+    if greased { o.greased = true }
+    if eaten && o.cls == k.FOOD_CLASS { o.eaten = max(o.t().nut / 2, 1) }
+    .Some(o)
+}
+pub fn same_words(a: str, b: str) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while true {
+        while i < a.len() && (a.byte(i) == ' ' || a.byte(i) == '-') { i += 1 }
+        while j < b.len() && (b.byte(j) == ' ' || b.byte(j) == '-') { j += 1 }
+        if i >= a.len() || j >= b.len() { break }
+        if lower(a.byte(i)) != lower(b.byte(j)) { return false }
+        i += 1
+        j += 1
+    }
+    i >= a.len() && j >= b.len()
+}
+pub fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+pub fn Game.name_to_mon(g: Game, s: str) -> i64 {
+    let _ = g
+    for i in 0..k.NUMMONS { if same_words(s, mname(i)) || same_words(s, mname_sex(i, true)) || same_words(s, mname_sex(i, false)) || same_words(s, plural(mname(i))) { return i } }
+    return - 1
+}

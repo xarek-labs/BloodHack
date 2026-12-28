@@ -1,0 +1,52 @@
+/// A developer tool. `peek levels [SEED]` prints every special level, `peek dungeon [SEED]` ordinary ones.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace peek
+
+fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        let seed: i64 = if a.len() > 1 { std.num.parse_i64(a[1]) ?? 1 } else { 1 }
+        let n: i64 = if a.len() > 2 { std.num.parse_i64(a[2]) ?? 1 } else { 1 }
+        let cmds: i64 = if a.len() > 3 { std.num.parse_i64(a[3]) ?? 500 } else { 500 }
+        let wild: i64 = if a.len() > 4 { std.num.parse_i64(a[4]) ?? 10 } else { 10 }
+        if a.len() > 0 && a[0] == "dungeon" { dungeon(seed) }
+        else if a.len() > 0 && (a[0] == "play" || a[0] == "watch" || a[0] == "wizard" || a[0] == "deep") { for i in 0..n { out(nh.robot_game((seed + i).to_u64(), cmds, wild, a[0] == "wizard" || a[0] == "deep", a[0] == "watch" || a.len() > 5, a[0] == "deep")); out("\n") } }
+        else if a.len() > 0 && a[0] == "win" { for i in 0..n { let role = (seed + i) % 13; let (g, bad) = nh.last_act((seed + i).to_u64(), role, true, false); out("${if bad.len() == 0 { "ok" } else { "BAD" }} seed ${seed + i} role $role: ${if g.over is .Some(e) { e.text } else { "still going" }} turn ${g.moves} $bad\n") } }
+        else if a.len() > 2 && a[0] == "ways" { out(nh.ways(a[2], seed)); out("\n") }
+        else if a.len() > 0 && a[0] == "down" { for i in 0..n { let bad = nh.first_act((seed + i).to_u64(), (seed + i) % 13); out("${if bad.len() == 0 { "ok" } else { "BAD" }} seed ${seed + i} $bad\n") } }
+        else if a.len() > 0 && a[0] == "altar" {
+            // A saved game at the last altar, as hexadecimal digits.
+            let (g, bad) = nh.last_act(seed.to_u64(), seed % 13, true, true)
+            if bad.len() > 0 { out("BAD $bad\n"); return 1 }
+            for b in face.save_bytes(g, face.Slot { name: "Vex", what: "winner", place: "the Astral Plane", turn: g.moves, level: g.u.level }) { out(nh.hex2(b)) }
+        }
+        else if a.len() > 0 && a[0] == "gates" { for i in 0..n { let bad = nh.gates((seed + i).to_u64(), (seed + i) % 13); out("${if bad.len() == 0 { "ok" } else { "BAD" }} seed ${seed + i} $bad\n") } }
+        else if a.len() > 0 && a[0] == "ui" { for i in 0..n { out(face.ui_game((seed + i).to_u64(), cmds, a.len() > 4)); out("\n") } }
+        else if a.len() > 2 && a[0] == "keys" { keys(seed, a[2], if a.len() > 3 { std.num.parse_i64(a[3]) ?? 100 } else { 100 }, if a.len() > 4 { std.num.parse_i64(a[4]) ?? 30 } else { 30 }) }
+        else { levels(seed) }
+    }
+    0
+}
+/// Types a script into the whole program and shows the last screen.
+fn keys(seed: i64, s: str, w: i64, h: i64) needs { std.sys.Stdio } {
+    let a = face.App { seed: seed.to_u64(), w, h, today: "2026-12-28" }
+    a.start()
+    a.draw()
+    a.script(s)
+    out(a.show())
+}
+fn show(g: nh.Game, name: str) needs { std.sys.Stdio } {
+    out("== $name mons ${g.lvl.mons.len()} objs ${g.lvl.objs.len()} rooms ${g.lvl.rooms.len()} traps ${g.lvl.traps.len()} stairs ${g.lvl.stairs.len()}\n")
+    if g.lvl.note.len() > 0 { out("${g.lvl.note}\n") }
+    if g.lvl.err.len() > 0 { out("ERR $name: ${g.lvl.err}\n") }
+    out(nh.draw(g))
+}
+fn out(s: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(s)? } catch { _ => () } }
+fn levels(seed: i64) needs { std.sys.Stdio } {
+    let g = nh.bare_game(seed.to_u64(), 0)
+    for i in 0..g.special.len() { let n = g.special[i].variant.clone(); g.mklev(g.special[i].at); show(g, n) }
+}
+fn dungeon(seed: i64) needs { std.sys.Stdio } {
+    let g = nh.bare_game(seed.to_u64(), 0)
+    for d in 1..g.dgn[0].levels + 1 { let id = nh.LevId { dnum: 0, dlev: d }; if g.is_level_id(id) { continue }; g.mklev(id); show(g, "level $d") }
+}

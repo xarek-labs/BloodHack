@@ -1,0 +1,280 @@
+/// Dice, table lookups and small helpers.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+/// Why a command stopped early: it needs an answer first, or the game has ended.
+pub enum Stop { Need(Ask), Over }
+
+@overflow(wrap)
+priv fn mix64(mut s: u64) -> u64 {
+    s += 0x9E3779B97F4A7C15
+    let z = s
+    z = (z ^ (z >> 30u64)) * 0xBF58476D1CE4E5B9
+    z = (z ^ (z >> 27u64)) * 0x94D049BB133111EB
+    z ^ (z >> 31u64)
+}
+
+pub fn Game.seed_rng(mut g: Game, seed: u64) {
+    let s = seed
+    g.seed = seed
+    for i in 0..4u64 { g.rng[i] = mix64(mut s) }
+}
+
+/// xoshiro256**: the dice live in the game, so a replayed command rolls the same numbers.
+@overflow(wrap)
+pub fn Game.next(mut g: Game) -> u64 {
+    let r = (g.rng[1] * 5).rotate_left(7) * 9
+    let t = g.rng[1] << 17u64
+    g.rng[2] ^= g.rng[0]
+    g.rng[3] ^= g.rng[1]
+    g.rng[1] ^= g.rng[2]
+    g.rng[0] ^= g.rng[3]
+    g.rng[2] ^= t
+    g.rng[3] = g.rng[3].rotate_left(45)
+    r
+}
+
+/// 0..x-1
+pub fn Game.rn2(mut g: Game, x: i64) -> i64 {
+    if x <= 1 { return 0 }
+    (g.next() % x.to_u64()).to_i64()
+}
+/// 1..x
+pub fn Game.rnd(mut g: Game, x: i64) -> i64 { g.rn2(x) + 1 }
+/// y..y+x-1
+pub fn Game.rn1(mut g: Game, x: i64, y: i64) -> i64 { g.rn2(x) + y }
+/// True once in x.
+pub fn Game.one(mut g: Game, x: i64) -> bool { g.rn2(x) == 0 }
+/// n dice with x sides.
+pub fn Game.d(mut g: Game, n: i64, x: i64) -> i64 {
+    let t = n
+    for _ in 0..n { t += g.rn2(x) }
+    t
+}
+/// Like rn2, nudged by Luck.
+pub fn Game.rnl(mut g: Game, x: i64) -> i64 {
+    let adj = g.luck()
+    if x <= 15 { adj = (adj.abs() + 1) / 3 * sgn(adj) }
+    let i = g.rn2(x)
+    if adj != 0 && g.rn2(37 + adj.abs()) != 0 { i = clamp(i - adj, 0, x - 1) }
+    i
+}
+pub fn Game.rne(mut g: Game, x: i64) -> i64 {
+    let cap = if g.u.level < 15 { 5 } else { g.u.level / 3 }
+    let t: i64 = 1
+    while t < cap && g.one(x) { t += 1 }
+    t
+}
+pub fn Game.rnz(mut g: Game, i: i64) -> i64 {
+    let t = 1000 + g.rn2(1000)
+    t *= g.rne(4)
+    if g.one(2) { i * t / 1000 } else { i * 1000 / t }
+}
+pub fn Game.luck(g: Game) -> i64 { g.u.luck + g.u.moreluck }
+pub fn Game.newid(mut g: Game) -> i64 { g.nextid += 1; g.nextid }
+
+pub fn sgn(x: i64) -> i64 { if x > 0 { 1 } else if x < 0 { - 1 } else { 0 } }
+pub fn min(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
+pub fn max(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+pub fn clamp(x: i64, lo: i64, hi: i64) -> i64 { if x < lo { lo } else if x > hi { hi } else { x } }
+pub fn dist2(a: i64, b: i64, c: i64, d: i64) -> i64 { (a - c) * (a - c) + (b - d) * (b - d) }
+pub fn distmin(a: i64, b: i64, c: i64, d: i64) -> i64 { max((a - c).abs(), (b - d).abs()) }
+pub fn next2(a: i64, b: i64, c: i64, d: i64) -> bool { distmin(a, b, c, d) <= 1 }
+pub fn isok(x: i64, y: i64) -> bool { x >= 1 && x < COLNO && y >= 0 && y < ROWNO }
+pub fn Game.udist(g: Game, x: i64, y: i64) -> i64 { dist2(g.u.x, g.u.y, x, y) }
+pub fn has(flags: i64, bit: i64) -> bool { flags & bit != 0 }
+
+/// The eight directions, clockwise from west, then none.
+pub const DX: [i64; 9] = [- 1, - 1, 0, 1, 1, 1, 0, - 1, 0]
+pub const DY: [i64; 9] = [0, - 1, - 1, - 1, 0, 1, 1, 1, 0]
+pub fn dx(i: i64) -> i64 { DX[i.to_u64()] }
+pub fn dy(i: i64) -> i64 { DY[i.to_u64()] }
+
+pub fn mt(i: i64) -> data.MonType { data.MONS[i.to_u64()] }
+pub fn ot(i: i64) -> data.ObjType { data.OBJS[i.to_u64()] }
+pub fn arti(i: i64) -> data.ArtType { data.ARTS[i.to_u64()].clone() }
+pub fn oname(i: i64) -> str { data.OBJ_NAMES[i.to_u64()].clone() }
+pub fn mname(i: i64) -> str { data.MON_N[i.to_u64()].clone() }
+/// A monster's name with its sex taken into account, as in "queen kobold".
+pub fn mname_sex(i: i64, female: bool) -> str {
+    let n = if female { data.MON_F[i.to_u64()].clone() } else { data.MON_M[i.to_u64()].clone() }
+    if n.len() > 0 { n } else { mname(i) }
+}
+pub fn Game.role(g: Game) -> data.RoleType { data.ROLES[g.u.role.to_u64()].clone() }
+pub fn Game.race(g: Game) -> data.RaceType { data.RACES[g.u.race.to_u64()].clone() }
+/// True when the hero's role is `pm` (a PM_ number).
+pub fn Game.is_role(g: Game, pm: i64) -> bool { g.role().mnum == pm }
+pub fn Game.is_race(g: Game, pm: i64) -> bool { g.race().mnum == pm }
+
+pub fn Obj.t(o: Obj) -> data.ObjType { data.OBJS[o.otyp.to_u64()] }
+pub fn Mon.t(m: Mon) -> data.MonType { data.MONS[m.num.to_u64()] }
+
+// ---- text -------------------------------------------------------------------------------
+
+pub fn is_vowel(c: u8) -> bool { c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'A' || c == 'E' || c == 'I' || c == 'O' || c == 'U' }
+
+pub fn an(s: str) -> str {
+    if s.len() == 0 { return "" }
+    if s.starts_with("the ") || s.starts_with("a ") || s.starts_with("an ") || s.starts_with("some ") { return s.clone() }
+    if s == "molten lava" || s == "ice" || s == "iron bars" || s == "grass" { return s.clone() }
+    let vowel = is_vowel(s.byte(0)) && !s.starts_with("one-") && !s.starts_with("eucalyptus") && !s.starts_with("unicorn") && !s.starts_with("uranium") && !s.starts_with("useful") && !s.starts_with("uni") && !s.starts_with("used")
+    if vowel { "an $s" } else { "a $s" }
+}
+pub fn the(s: str) -> str {
+    if s.starts_with("the ") || s.starts_with("The ") { return s.clone() }
+    if s.len() > 0 && s.byte(0) >= 'A' && s.byte(0) <= 'Z' && !s.contains(" of ") { return s.clone() }
+    "the $s"
+}
+/// First letter in upper case.
+pub fn cap(s: str) -> str {
+    if s.len() == 0 { return "" }
+    let c = s.byte(0)
+    if c < 'a' || c > 'z' { return s.clone() }
+    let r: str = ""
+    r.push_byte(c - 32)
+    let rest: view str = s[1..]
+    r.push(rest)
+    r
+}
+pub fn plural(s: str) -> str {
+    for sep in [" of ", " labeled ", " called ", " named ", " from "] {
+        if (try s.find(sep)).ok() is .Some(i) {
+            let head: view str = s[0..i]
+            let tail: view str = s[i..]
+            return "${plural(head)}$tail"
+        }
+    }
+    let n = s.len()
+    if n == 0 { return "" }
+    for (a, b) in [("tooth", "teeth"), ("foot", "feet"), ("mumak", "mumakil"), ("knife", "knives"), ("wolf", "wolves"), ("staff", "staves"), ("man", "men"), ("mouse", "mice"), ("louse", "lice"), ("loaf", "loaves"), ("leaf", "leaves"), ("elf", "elves"), ("fungus", "fungi"), ("vortex", "vortices"), ("djinni", "djinn"), ("ox", "oxen"), ("goose", "geese"), ("child", "children"), ("dwarf", "dwarves"), ("ya", "ya"), ("shuriken", "shuriken"), ("samurai", "samurai"), ("sheep", "sheep"), ("fish", "fish"), ("lembas", "lembas"), ("boots", "boots"), ("shoes", "shoes"), ("gloves", "gloves"), ("gauntlets", "gauntlets"), ("scales", "scales"), ("lenses", "lenses"), ("series", "series"), ("matzot", "matzot"), ("ronin", "ronin"), ("nemesis", "nemeses")] {
+        if s.ends_with(a) && !(a == "man" && (s.ends_with("human") || s.ends_with("shaman"))) && !(a == "ox" && !s.ends_with(" ox") && s != "ox") {
+            let head: view str = s[0..n - a.len()]
+            return "$head$b"
+        }
+    }
+    let last = s.byte(n - 1)
+    if last == 's' || last == 'x' || last == 'z' || s.ends_with("ch") || s.ends_with("sh") || s.ends_with("to") { return "${s}es" }
+    if last == 'y' && n > 1 && !is_vowel(s.byte(n - 2)) {
+        let head: view str = s[0..n - 1]
+        return "${head}ies"
+    }
+    "${s}s"
+}
+pub fn s_suffix(s: str) -> str {
+    if s == "it" || s == "It" { return "${s}s" }
+    if s == "you" || s == "You" { return "${s}r" }
+    if s.ends_with("s") { "$s'" } else { "$s's" }
+}
+/// Third person of a verb: `vary("kick")` is "kicks".
+pub fn vs(v: str) -> str {
+    if v == "are" { return "is" }
+    if v == "have" { return "has" }
+    let n = v.len()
+    if v.ends_with("s") || v.ends_with("x") || v.ends_with("ch") || v.ends_with("sh") || v.ends_with("zz") || v == "go" || v == "do" { return "${v}es" }
+    if n > 1 && v.byte(n - 1) == 'y' && !is_vowel(v.byte(n - 2)) { let h: view str = v[0..n - 1]; return "${h}ies" }
+    "${v}s"
+}
+
+// ---- messages ---------------------------------------------------------------------------
+
+pub fn Game.say(mut g: Game, tone: Tone, text: str) {
+    let n = g.msgs.len()
+    if n > 0 && g.moves - g.msgs[n - 1].turn < 50 && g.msgs[n - 1].text == text {
+        g.msgs[n - 1].count += 1
+        g.msgs[n - 1].turn = g.moves
+        return
+    }
+    g.msgs.push(Msg { turn: g.moves, text: text.clone(), tone })
+    if n > 600 { g.msgs = g.msgs.slice(200, n + 1) }
+}
+pub fn Game.pline(mut g: Game, text: str) { g.say(.Plain, text) }
+pub fn Game.good(mut g: Game, text: str) { g.say(.Good, text) }
+pub fn Game.bad(mut g: Game, text: str) { g.say(.Bad, text) }
+pub fn Game.alert(mut g: Game, text: str) { g.say(.Alert, text) }
+pub fn Game.verb(mut g: Game, text: str) { g.say(.Speech, "\"$text\"") }
+/// Only when the hero can hear.
+pub fn Game.hear(mut g: Game, text: str) { if !g.deaf() { g.say(.Plain, "You hear $text") } }
+
+// ---- questions --------------------------------------------------------------------------
+
+pub enum Ask {
+    /// Which thing? `lets` are the sensible letters; `hands` offers "-", `count` allows a number.
+    Item { prompt: str, lets: Vec<u8>, hands: bool, any: bool, count: bool },
+    Dir { prompt: str, updown: bool },
+    Yn { prompt: str, choices: str, def: u8 },
+    Menu { title: str, items: Vec<Choice>, multi: bool },
+    Text { prompt: str, start: str },
+    Where { prompt: str },
+    /// Something to read; any key goes on.
+    Page { title: str, text: str },
+}
+pub struct Choice { key: u8 = 0, text: str = "", id: i64 = 0, header: bool = false, on: bool = false, glyph: u32 = 0, tone: Tone = .Plain, n: i64 = 0, cls: i64 = 0 }
+
+@derive(bind.Pack)
+pub enum Answer {
+    /// `Item`: letter and how many (0 is all of them). `Picks`: id, count, id, count...
+    Item { let_: u8, n: i64 }, Dir { dx: i64, dy: i64, dz: i64 }, Key(u8), Picks(Vec<i64>), Text(str), Where { x: i64, y: i64 }, Ok, Cancel,
+}
+
+/// The next answer the player already gave to this command, or a request for one.
+pub fn Game.ask(mut g: Game, move q: Ask) -> Answer fails { Stop } {
+    // A command chosen from a menu may already say which thing, which way or where.
+    match q {
+        .Item { lets, .. } => { let h = g.hint; g.hint = 0; if h != 0 { for c in lets { if c == h { return .Item { let_: h, n: g.hintn } } } } }
+        .Dir { .. } => { let d = g.hdir; g.hdir = - 1; if d >= 0 { return if d == 9 { .Dir { dx: 0, dy: 0, dz: - 1 } } else if d == 10 { .Dir { dx: 0, dy: 0, dz: 1 } } else if d == 8 { .Dir { dx: 0, dy: 0, dz: 0 } } else { .Dir { dx: dx(d), dy: dy(d), dz: 0 } } } }
+        .Where { .. } => { let p = g.hpos; g.hpos.x = - 1; if p.x >= 0 { return .Where { x: p.x, y: p.y } } }
+        _ => (),
+    }
+    if g.answered < g.answers.len() {
+        g.answered += 1
+        return g.answers[g.answered - 1].clone()
+    }
+    fail Stop.Need(q)
+}
+/// A question with a yes or no answer.
+pub fn Game.yes(mut g: Game, prompt: str) -> bool fails { Stop } {
+    match g.ask(Ask.Yn { prompt: prompt.clone(), choices: "yn", def: 'n' })? { .Key(c) => c == 'y', _ => false }
+}
+pub fn Game.yn(mut g: Game, prompt: str, choices: str, def: u8) -> u8 fails { Stop } {
+    match g.ask(Ask.Yn { prompt: prompt.clone(), choices: choices.clone(), def })? { .Key(c) => c, _ => def }
+}
+pub fn Game.getdir(mut g: Game, prompt: str) -> Option<(i64, i64, i64)> fails { Stop } {
+    match g.ask(Ask.Dir { prompt: prompt.clone(), updown: true })? { .Dir { dx, dy, dz } => .Some((dx, dy, dz)), _ => .None }
+}
+/// A square on the map, or none if the player thinks better of it.
+pub fn Game.getpos(mut g: Game, prompt: str) -> Option<Pos> fails { Stop } {
+    match g.ask(Ask.Where { prompt: prompt.clone() })? { .Where { x, y } => .Some(Pos { x, y }), _ => .None }
+}
+/// Any number of things from a list, each with a count (0 is all).
+pub fn Game.pick_many(mut g: Game, title: str, move items: Vec<Choice>) -> Vec<(i64, i64)> fails { Stop } {
+    let r: Vec<(i64, i64)> = []
+    match g.ask(Ask.Menu { title: title.clone(), items: move items, multi: true })? {
+        .Picks(v) => { let i: u64 = 0; while i + 1 < v.len() { r.push((v[i], v[i + 1])); i += 2 } }
+        _ => (),
+    }
+    r
+}
+/// One thing from a list.
+pub fn Game.pick_one(mut g: Game, title: str, move items: Vec<Choice>) -> Option<i64> fails { Stop } {
+    match g.ask(Ask.Menu { title: title.clone(), items: move items, multi: false })? { .Picks(v) => if v.len() > 0 { .Some(v[0]) } else { .None }, _ => .None }
+}
+/// A menu line for an object.
+pub fn Game.obj_choice(g: Game, o: Obj) -> Choice { Choice { id: o.id, text: g.doname(o), glyph: obj_glyph(o), n: o.quan, cls: o.cls, key: o.let_ } }
+pub fn Game.page(mut g: Game, title: str, text: str) fails { Stop } {
+    let _ = g.ask(Ask.Page { title: title.clone(), text: text.clone() })?
+}
+pub fn Game.getlin(mut g: Game, prompt: str) -> str fails { Stop } {
+    match g.ask(Ask.Text { prompt: prompt.clone(), start: "" })? { .Text(s) => s, _ => "" }
+}
+
+/// Whether `s` holds `w` (given in small letters), ignoring case.
+pub fn has_word(s: str, w: str) -> bool {
+    let n = w.len()
+    if s.len() < n { return false }
+    for i in 0..s.len() - n + 1 {
+        let ok = true
+        for j in 0..n { if lower(s.byte(i + j)) != w.byte(j) { ok = false; break } }
+        if ok { return true }
+    }
+    false
+}

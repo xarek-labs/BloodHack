@@ -1,0 +1,7 @@
+/// `core`: the whole BloodHack game, with no I/O of its own. `face` draws it.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+Package {
+    name: "nh"
+    deps: [Dep { name: "lua", source: .Blood, caps: [] }]
+    caps: []
+}

@@ -1,0 +1,640 @@
+/// Potions, dipping, fountains and sinks. After NetHack's potion.c and fountain.c; a modified
+/// version, 2026-12-28; see LICENSE.
+namespace nh
+
+const SEEN_FTN: i64 = 1
+const WARNED_FTN: i64 = 2
+const BLESSED_FTN: i64 = 4
+const RING_GONE: i64 = 1
+const PUD_GONE: i64 = 2
+const NYM_GONE: i64 = 4
+
+/// The quaff command.
+pub fn Game.quaff(mut g: Game) fails { Stop } {
+    if g.timeout(k.STRANGLED) > 0 { g.pline("If you can't breathe air, how can you drink liquid?"); return }
+    let t = g.typ(g.u.x, g.u.y)
+    if !g.levitating() && !g.u.swallowed && g.answers_are_open() {
+        if t == k.FOUNTAIN { if g.yes("Drink from the fountain?")? { g.did_move = true; g.drink_fountain()?; return } }
+        if t == k.SINK { if g.yes("Drink from the sink?")? { g.did_move = true; g.drink_sink()?; return } }
+        if g.u.underwater { if g.yes("Drink the water around you?")? { g.did_move = true; g.pline("Do you know what lives in this water?"); return } }
+    }
+    let Some(p) = g.choose("Drink what?", g.letters(F_DRINK), false, false)? else { return }
+    let i = p.i.to_u64()
+    if g.inv[i].cls != k.POTION_CLASS { g.pline("That is a silly thing to drink."); return }
+    g.did_move = true
+    let o = g.inv[i].clone()
+    let looks = g.odesc(o.otyp)
+    if looks == "milky" && g.vit[k.PM_GHOST.to_u64()].gone & k.G_GONE == 0 && g.one(13 + 2 * g.vit[k.PM_GHOST.to_u64()].born) { g.useup(i); g.bottle_ghost(); return }
+    if looks == "smoky" && g.vit[k.PM_DJINNI.to_u64()].gone & k.G_GONE == 0 && g.one(13 + 2 * g.vit[k.PM_DJINNI.to_u64()].born) { g.useup(i); g.bottle_djinni(o)?; return }
+    let id = o.id
+    o.quan = 1
+    // The bottle is gone before anything it does can carry the hero off.
+    g.use_one(id)
+    g.potion_effect(o)?
+}
+/// False while a command replays with an item already chosen, so that it isn't second-guessed.
+fn Game.answers_are_open(g: Game) -> bool { if g.answered < g.answers.len() { match g.answers[g.answered] { .Item { let_, n } => false, _ => true } } else { true } }
+fn Game.bottle_ghost(mut g: Game) {
+    if g.makemon(k.PM_GHOST, g.u.x, g.u.y, MM_NOMSG) == 0 { g.pline("This bottle turns out to be empty."); return }
+    if g.blind() { g.pline("As you open the bottle, something emerges."); return }
+    g.alert("As you open the bottle, an enormous ghost emerges!")
+    g.bad("You are frightened to death, and unable to move.")
+    g.helpless_for(3, "being frightened to death", "You regain your composure.")
+}
+fn Game.bottle_djinni(mut g: Game, o: Obj) fails { Stop } {
+    let id = g.makemon(k.PM_DJINNI, g.u.x, g.u.y, MM_NOMSG)
+    if id == 0 { g.pline("It turns out to be empty."); return }
+    g.alert(if g.blind() { "You smell acrid fumes. Something speaks." } else { "In a cloud of smoke, a djinni emerges! It speaks." })
+    let c = g.rn2(5)
+    if o.blessed { c = if c == 4 { g.rnd(4) } else { 0 } } else if o.cursed { c = if c == 0 { g.rn2(4) } else { 4 } }
+    let Some(i) = g.mon_i(id) else { return }
+    if c == 0 { g.verb("I am in your debt. I will grant one wish!"); g.make_wish()?; if g.mon_i(id) is .Some(q) { g.vanish(q) } }
+    else if c == 1 { g.verb("Thank you for freeing me!"); g.tame(i) }
+    else if c == 2 { g.verb("You freed me!"); g.lvl.mons[i].peaceful = true }
+    else if c == 3 { g.verb("It is about time!"); g.pline("The djinni vanishes."); g.vanish(i) }
+    else { g.verb("You disturbed me, fool!") }
+}
+/// Takes a monster out of the game without a death.
+pub fn Game.vanish(mut g: Game, i: u64) { if g.u.stuck == g.lvl.mons[i].id { g.u.stuck = 0; g.u.swallowed = false }; g.lvl.mons[i].hp = - 9999; g.vision_stale = true }
+
+/// Drinks a potion that has already left the inventory.
+pub fn Game.potion_effect(mut g: Game, o: Obj) fails { Stop } {
+    let nothing = false
+    let known = true
+    let bc = o.bcsign()
+    let juice = g.opts.fruit.clone()
+    match o.otyp {
+        k.POT_RESTORE_ABILITY => { known = false; g.restore_ability(o.blessed, o.cursed, true) }
+        k.SPE_RESTORE_ABILITY => { known = false; g.restore_ability(o.blessed, o.cursed, false) }
+        k.POT_HALLUCINATION => {
+            if g.prop(k.HALLUC_RES) || g.hallu() { nothing = true }
+            let n = g.rn1(200, 600 - 300 * bc)
+            g.hallucinate(g.timeout(k.HALLUC) + n, false)
+            if o.blessed && g.one(3) || !o.cursed && g.one(6) { g.pline("You perceive yourself..."); g.enlighten()?; g.pline("Your awareness re-normalizes."); g.exercise(k.A_WIS, true) }
+        }
+        k.POT_WATER => if !o.blessed && !o.cursed { g.pline("This tastes like water."); let n = g.rnd(10); g.feed(n) } else { known = false; g.holy_drink(o)? },
+        k.POT_BOOZE => {
+            known = false
+            g.pline("Ooph! This tastes like ${if o.ero > 0 { "watered down " } else { "" }}${if g.hallu() { "dandelion wine" } else { "liquid fire" }}!")
+            if !o.blessed { let n = g.d(2 + g.u.hstate, 8); g.confuse(g.timeout(k.CONFUSION) + n, false) }
+            if o.ero == 0 { g.heal(1, 0) }
+            g.feed(10 * (2 + bc))
+            g.exercise(k.A_WIS, false)
+            if o.cursed { g.pline("You pass out."); let n = g.rnd(15); g.helpless_for(n, "passed out", "You awake with a headache.") }
+        }
+        k.POT_ENLIGHTENMENT => if o.cursed { known = false; g.pline("You have an uneasy feeling..."); g.exercise(k.A_WIS, false) } else { if o.blessed { let _ = g.adjattr(k.A_INT, 1, false); let _ = g.adjattr(k.A_WIS, 1, false) }; g.pline("You feel self-knowledgeable..."); g.enlighten()?; g.pline("The feeling subsides."); g.exercise(k.A_WIS, true) },
+        k.POT_INVISIBILITY => nothing = g.turn_invisible(o),
+        k.SPE_INVISIBILITY => nothing = g.turn_invisible(o),
+        k.POT_SEE_INVISIBLE => known = g.see_unseen(o, juice),
+        k.POT_FRUIT_JUICE => known = g.see_unseen(o, juice),
+        k.POT_PARALYSIS => if g.free_action() { g.pline("You stiffen momentarily.") } else {
+            g.bad(if g.levitating() || g.at_air() || g.at_water() { "You are motionlessly suspended." } else if g.u.steed != 0 { "You are frozen in place!" } else { "Your feet are frozen to the floor!" })
+            let n = g.rn1(10, 25 - 12 * bc)
+            g.helpless_for(n, "frozen by a potion", "You can move again.")
+            g.exercise(k.A_DEX, false)
+        },
+        k.POT_SLEEPING => if g.resists(k.SLEEP_RES) || g.free_action() { g.pline("You yawn.") } else { g.bad("You suddenly fall asleep!"); let n = g.rn1(10, 25 - 12 * bc); g.fall_asleep(n, true) },
+        k.POT_MONSTER_DETECTION => known = g.sense_monsters(o)?,
+        k.SPE_DETECT_MONSTERS => known = g.sense_monsters(o)?,
+        k.POT_OBJECT_DETECTION => { known = g.detect_objects(o.blessed, o.cursed, 0); g.exercise(k.A_WIS, true) }
+        k.SPE_DETECT_TREASURE => { known = g.detect_objects(o.blessed, o.cursed, 0); g.exercise(k.A_WIS, true) }
+        k.POT_SICKNESS => g.foul(o, juice)?,
+        k.POT_CONFUSION => { if !g.confused() { g.pline(if g.hallu() { "What a trippy feeling!" } else { "Huh, What? Where am I?" }) } else { nothing = true }; let n = g.rn1(7, 16 - 8 * bc); g.confuse(g.timeout(k.CONFUSION) + n, false) }
+        k.POT_GAIN_ABILITY => if o.cursed { g.bad("Ulch! That potion tasted foul!"); known = false } else if g.prop(k.FIXED_ABIL) { nothing = true } else {
+            if o.blessed { for a in 0..6i64 { let _ = g.adjattr(a, 1, false) } } else { for t in 0..6i64 { let a = g.rn2(6); if g.adjattr(a, 1, t < 5) { break } } }
+        },
+        k.POT_SPEED => { if g.prop(k.WOUNDED_LEGS) && !o.cursed && g.u.steed == 0 { g.heal_legs(); known = false } else { let n = g.rn1(10, 100 + 60 * bc); g.speed_up(n); if !o.cursed && !g.innate(k.FAST) { g.good("Your quickness feels very natural."); g.grant(k.FAST, FROM_OUTSIDE) } } }
+        k.SPE_HASTE_SELF => { let n = g.rn1(10, 100 + 60 * bc); g.speed_up(n) }
+        k.POT_BLINDNESS => { if g.blind() { nothing = true }; let n = g.rn1(200, 250 - 125 * bc); g.make_blind(g.timeout(k.BLINDED) + n, g.blind()) }
+        k.POT_GAIN_LEVEL => if o.cursed { known = false; g.rise_up()? } else { g.gain_level(false); if o.blessed { g.u.exp = exp_needed(g.u.level) - 1 } },
+        k.POT_HEALING => { g.good("You feel better."); let n = 8 + g.d(4 + 2 * bc, 4); g.heal_up(n, if o.cursed { 0 } else { 1 }, o.blessed, !o.cursed); g.exercise(k.A_CON, true) }
+        k.POT_EXTRA_HEALING => { g.good("You feel much better."); let n = 16 + g.d(4 + 2 * bc, 8); g.heal_up(n, if o.blessed { 5 } else if o.cursed { 0 } else { 2 }, !o.cursed, true); g.hallucinate(0, false); g.exercise(k.A_CON, true); g.exercise(k.A_STR, true); if o.blessed { g.heal_legs() } }
+        k.POT_FULL_HEALING => { g.good("You feel completely healed."); g.heal_up(400, 4 + 4 * bc, !o.cursed, true); if o.blessed && g.u.level < g.u.levelmax { g.u.levelmax -= 1; g.gain_level(false) }; g.hallucinate(0, false); g.exercise(k.A_CON, true); g.exercise(k.A_STR, true); if !o.cursed { g.heal_legs() } }
+        k.POT_LEVITATION => nothing = g.lift_off(o)?,
+        k.SPE_LEVITATION => nothing = g.lift_off(o)?,
+        k.POT_GAIN_ENERGY => { if o.cursed { g.bad("You feel lackluster.") } else { g.good("Magical energies course through your body.") }; let n = g.d(if o.blessed { 3 } else if o.cursed { 1 } else { 2 }, 6); if o.cursed { n = - n }; g.u.enmax = max(g.u.enmax + n, 0); g.u.en = clamp(g.u.en + 3 * n, 0, g.u.enmax); g.exercise(k.A_WIS, true) }
+        k.POT_OIL => if o.lit { g.bad("You burn your face."); let n = g.d(if g.resists(k.FIRE_RES) { 2 } else { 4 }, 4); g.losehp(n, "quaffing a burning potion of oil")?; g.burn_slime(); g.exercise(k.A_WIS, false) } else { g.pline(if o.cursed { "This tastes like castor oil." } else { "That was smooth!" }); g.exercise(k.A_WIS, false) },
+        k.POT_ACID => {
+            known = false
+            if g.resists(k.ACID_RES) { g.pline("This tastes ${if g.hallu() { "tangy" } else { "sour" }}.") }
+            else { g.bad("This burns${if o.blessed { " a little" } else if o.cursed { " a lot" } else { " like acid" }}!"); let n = g.d(if o.cursed { 2 } else { 1 }, if o.blessed { 4 } else { 8 }); g.hit_physical(n, "a potion of acid")?; g.exercise(k.A_CON, false) }
+            if g.timeout(k.STONED) > 0 { g.make_stoned(0, "You feel limber!", "") }
+        }
+        k.POT_POLYMORPH => { g.pline("You feel a little ${if g.hallu() { "normal" } else { "strange" }}."); g.learn_from(o); if !g.prop(k.UNCHANGING) { g.polyself(- 1)? } }
+        _ => (),
+    }
+    if nothing { g.pline("You have a ${if g.hallu() { "normal" } else { "peculiar" }} feeling for a moment, then it passes."); known = false }
+    if known { g.learn_from(o) }
+}
+/// Recognizes a kind of object from what it just did.
+pub fn Game.learn_from(mut g: Game, o: Obj) { if (o.dknown || !g.blind()) && !g.knows(o.otyp) && o.cls != k.SPBOOK_CLASS { g.learn(o.otyp); g.more_exp(0, 10) } }
+pub fn Game.heal_up(mut g: Game, n: i64, more: i64, sick: bool, blind: bool) {
+    g.heal(n, more)
+    if blind { g.u.creamed = 0; g.make_blind(0, false); g.set_timeout(k.DEAF, 0) }
+    if sick { g.make_vomiting(0, true); if g.timeout(k.SICK) > 0 { g.make_sick(0, "", false) } }
+}
+fn Game.restore_ability(mut g: Game, blessed: bool, cursed: bool, potion: bool) {
+    if cursed { g.bad("Ulch! This makes you feel mediocre!"); return }
+    g.good("Wow! This makes you feel ${if blessed { "great" } else { "good" }}!")
+    let a = g.rn2(6).to_u64()
+    for _ in 0..6 { if g.u.attr[a] < g.u.amax[a] { g.u.attr[a] = g.u.amax[a]; g.u.aexe[a] = max(g.u.aexe[a], 0); if !blessed { break } }; a = (a + 1) % 6 }
+    if potion && g.u.level < g.u.levelmax { g.gain_level(false); while blessed && g.u.level < g.u.levelmax { g.gain_level(false) } }
+}
+pub fn Game.speed_up(mut g: Game, n: i64) { if !(g.timeout(k.FAST) > 0) { g.good("You are suddenly moving ${if g.innate(k.FAST) { "" } else { "much " }}faster.") } else { g.good("Your legs get new energy.") }; g.exercise(k.A_DEX, true); g.add_timeout(k.FAST, n) }
+fn Game.turn_invisible(mut g: Game, o: Obj) -> bool {
+    if g.worn_type(k.W_ARMC) == k.MUMMY_WRAPPING && o.cls == k.SPBOOK_CLASS { g.pline("You feel rather itchy under your wrapping."); return false }
+    let nothing = g.invisible() || g.blind()
+    if !nothing { g.pline(if g.sees_invis() { "Gee! All of a sudden, you can see right through yourself." } else { "Gee! All of a sudden, you can't see yourself." }) }
+    if o.blessed && g.one(if g.innate(k.INVIS) { 15 } else { 30 }) { g.grant(k.INVIS, FROM_OUTSIDE) } else { let n = g.d(6 - 3 * o.bcsign(), 100) + 100; g.add_timeout(k.INVIS, n) }
+    if o.cursed { g.bad("For some reason, you feel your presence is known."); g.aggravate(); g.revoke(k.INVIS, FROM_OUTSIDE) }
+    g.vision_stale = true
+    nothing
+}
+/// Wakes everyone on the level.
+pub fn Game.aggravate(mut g: Game) { for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 { g.lvl.mons[i].sleeping = false; g.lvl.mons[i].wait = false; if !g.lvl.mons[i].can_move() && g.one(5) { g.lvl.mons[i].frozen = 0 } } } }
+fn Game.see_unseen(mut g: Game, o: Obj, juice: str) -> bool {
+    let shows = g.invisible() && !g.blind() && !g.sees_invis()
+    g.pline(if o.cursed { "Yecch! This tastes ${if g.hallu() { "overripe" } else { "rotten" }}." } else if g.hallu() { "This tastes like 10% real ${if o.ero > 0 { "reconstituted " } else { "" }}$juice all-natural beverage." } else { "This tastes like ${if o.ero > 0 { "reconstituted " } else { "" }}$juice juice." })
+    if o.otyp == k.POT_FRUIT_JUICE { g.feed((if o.ero > 0 { 5 } else { 10 }) * (2 + o.bcsign())); return false }
+    if !o.cursed { g.make_blind(0, false) }
+    if o.blessed && g.one(10 - (if g.innate(k.INVIS) { 3 } else { 0 }) - (if g.innate(k.SEE_INVIS) { 6 } else { 0 })) { g.grant(k.SEE_INVIS, FROM_OUTSIDE) } else { let n = g.rn1(100, 750); g.add_timeout(k.SEE_INVIS, n) }
+    g.vision_stale = true
+    if shows && !g.blind() { g.pline("You can see through yourself, but you are visible!"); return true }
+    false
+}
+fn Game.foul(mut g: Game, o: Obj, juice: str) fails { Stop } {
+    g.bad("Yecch! This stuff tastes like poison.")
+    if o.blessed { g.pline("(But in fact it was mildly stale $juice juice.)"); if !g.is_role(k.PM_HEALER) { g.losehp(1, "a mildly contaminated potion")? } }
+    else {
+        let safe = g.resists(k.POISON_RES)
+        if safe { g.pline("(But in fact it was biologically contaminated $juice juice.)") }
+        if g.is_role(k.PM_HEALER) { g.pline("Fortunately, you have been immunized.") }
+        else {
+            let a = g.rn2(6)
+            let n = if safe { 1 } else { g.rn1(4, 3) }
+            if !g.prop(k.FIXED_ABIL) { let _ = g.adjattr(a, - n, false) }
+            let d = if safe { 1 + g.rn2(2) } else { g.rnd(10) + (if o.cursed { 5 } else { 0 }) }
+            g.losehp(d, "a contaminated potion")?
+            g.exercise(k.A_CON, false)
+        }
+    }
+    if g.hallu() { g.pline("You are shocked back to your senses!"); g.hallucinate(0, false) }
+}
+fn Game.holy_drink(mut g: Game, o: Obj) fails { Stop } {
+    let evil = g.poly() && (undead(g.form()) || demon(g.form()) || is_vampire(g.form())) || g.u.align < 0
+    if evil {
+        if o.blessed { g.bad("This burns like acid!"); g.exercise(k.A_CON, false); g.cure_lycanthropy(false)?; let n = g.d(2, 6); g.losehp(n, "a potion of holy water")? }
+        else { g.good("You feel quite proud of yourself."); let n = g.d(2, 6); g.heal(n, 0); g.beast_out()?; g.exercise(k.A_CON, true) }
+    } else if o.blessed { g.good("You feel full of awe."); if g.timeout(k.SICK) > 0 { g.make_sick(0, "", false) }; g.exercise(k.A_WIS, true); g.exercise(k.A_CON, true); g.cure_lycanthropy(true)? }
+    else { if g.u.align > 0 { g.bad("This burns like acid!"); let n = g.d(2, 6); g.losehp(n, "a potion of unholy water")? } else { g.bad("You feel full of dread.") }; g.beast_out()?; g.exercise(k.A_CON, false) }
+}
+/// Lycanthropy takes over.
+pub fn Game.beast_out(mut g: Game) fails { Stop } {
+    if g.u.lycan < 0 || g.poly() || g.prop(k.UNCHANGING) { return }
+    g.alert("You turn into ${an(mname(g.u.lycan))}!")
+    g.become(g.u.lycan, false)?
+}
+fn Game.lift_off(mut g: Game, o: Obj) -> bool fails { Stop } {
+    let nothing = g.levitating()
+    if !nothing { g.set_timeout(k.LEVITATION, 1); if g.u.trap > 0 && g.u.traptype == k.TT_PIT { g.u.trap = 0; g.pline("You float up, out of the pit!") } else { g.pline(if g.hallu() { "Up, up, and awaaaay! You're walking on air!" } else { "You start to float in the air!" }) } }
+    if o.cursed {
+        if g.stair_at(g.u.x, g.u.y) is .Some(s) { if s.up { g.take_stairs(true)?; return false } }
+        g.bad("You hit your head on the ceiling.")
+        let h = g.worn_type(k.W_ARMH)
+        let n = g.rnd(if h == 0 { 10 } else if ot(h).mat >= k.IRON { 3 } else { 6 })
+        g.hit_physical(n, "colliding with the ceiling")?
+        return false
+    }
+    let n = if o.blessed { g.rn1(50, 250) } else { g.rn1(140, 10) }
+    g.add_timeout(k.LEVITATION, n)
+    nothing
+}
+fn Game.rise_up(mut g: Game) fails { Stop } {
+    let top = g.lvl.id.dnum == DN_DOOM && g.lvl.id.dlev == 1
+    if top && g.u.amulet { g.pline("You rise up, through the ceiling!"); g.goto_level(LevId { dnum: DN_PLANES, dlev: 1 }, GO_RANDOM)?; return }
+    if top || g.lvl.sokoban || g.at_endgame() || g.lvl.id.dlev <= 1 && g.lvl.id.dnum != DN_HELL || g.lvl.hardfloor && g.lvl.id.dnum == DN_VLAD { g.pline("You have an uneasy feeling."); return }
+    g.pline("You rise up, through the ceiling!")
+    let id = g.lvl.id
+    g.goto_level(if id.dlev > 1 { LevId { dnum: id.dnum, dlev: id.dlev - 1 } } else { g.level_of("castle") }, GO_RANDOM)?
+}
+
+// ---- vapors and flying bottles ----------------------------------------------------------
+
+/// Breathing in what a broken potion gives off.
+pub fn Game.vapors(mut g: Game, o: Obj) fails { Stop } {
+    let kn = false
+    if g.worn_type(k.W_TOOL) == k.TOWEL { g.pline("Some vapor passes harmlessly around you."); return }
+    let blind = false
+    match o.otyp {
+        k.POT_RESTORE_ABILITY => g.whiff(o), k.POT_GAIN_ABILITY => g.whiff(o),
+        k.POT_FULL_HEALING => { g.heal(3, 0); blind = true }
+        k.POT_EXTRA_HEALING => { g.heal(2, 0); blind = !o.cursed }
+        k.POT_HEALING => { g.heal(1, 0); blind = o.blessed }
+        k.POT_SICKNESS => if !g.is_role(k.PM_HEALER) { if g.poly() { g.u.mh = max(g.u.mh - 5, 1) } else { g.u.hp = max(g.u.hp - 5, 1) }; g.exercise(k.A_CON, false) },
+        k.POT_HALLUCINATION => g.pline("You have a momentary vision."),
+        k.POT_CONFUSION => g.dizzy(), k.POT_BOOZE => g.dizzy(),
+        k.POT_INVISIBILITY => if !g.blind() && !g.invisible() { kn = true; g.pline("For an instant you ${if g.sees_invis() { "could see right through yourself" } else { "couldn't see yourself" }}!") },
+        k.POT_PARALYSIS => { kn = true; if !g.free_action() { g.bad("Something seems to be holding you."); let n = g.rnd(5); g.helpless_for(n, "frozen by a potion", "You can move again."); g.exercise(k.A_DEX, false) } else { g.pline("You stiffen momentarily.") } }
+        k.POT_SLEEPING => { kn = true; if !g.free_action() && !g.resists(k.SLEEP_RES) { g.bad("You feel rather tired."); let n = g.rnd(5); g.helpless_for(n, "sleeping off a magical draught", "You can move again."); g.exercise(k.A_DEX, false) } else { g.pline("You yawn.") } }
+        k.POT_SPEED => { if !g.prop(k.FAST) { g.pline("Your knees seem more flexible now.") }; let n = g.rnd(5); g.add_timeout(k.FAST, n); g.exercise(k.A_DEX, true) }
+        k.POT_BLINDNESS => { if !g.blind() { kn = true; g.pline("It suddenly gets dark.") }; let n = g.rnd(5); g.make_blind(g.timeout(k.BLINDED) + n, true) }
+        k.POT_WATER => if g.u.lycan >= 0 { if o.blessed && g.form() == g.u.lycan && g.poly() { g.rehumanize()? } else if o.cursed { g.beast_out()? } },
+        k.POT_ACID => g.exercise(k.A_CON, false), k.POT_POLYMORPH => g.exercise(k.A_CON, false),
+        _ => (),
+    }
+    if blind { g.make_blind(g.u.creamed, false); g.exercise(k.A_CON, true) }
+    if kn { g.learn_from(o) }
+}
+fn Game.dizzy(mut g: Game) { if !g.confused() { g.pline("You feel somewhat dizzy.") }; let n = g.rnd(5); g.confuse(g.timeout(k.CONFUSION) + n, true) }
+fn Game.whiff(mut g: Game, o: Obj) { if o.cursed { g.pline("Ulch! That potion smells terrible!"); return }; let a = g.rn2(6).to_u64(); for _ in 0..6 { if g.u.attr[a] < g.u.amax[a] { g.u.attr[a] += 1; if !o.blessed { break } }; a = (a + 1) % 6 } }
+/// A thrown potion hits a monster.
+pub fn Game.potion_hits(mut g: Game, i: u64, move o: Obj) fails { Stop } {
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let id = g.lvl.mons[i].id
+    let n = g.lvl.mons[i].num
+    let sees = g.cansee(x, y)
+    if sees { g.pline("The ${if g.hallu() { "jar" } else { "flask" }} crashes on ${g.mon_nam(i)}${if !f1(n, k.M1_NOHEAD) { "'s head" } else { "" }} and breaks into shards.") } else { g.pline("Crash!") }
+    if g.rn2(5) != 0 && g.lvl.mons[i].hp > 1 { g.lvl.mons[i].hp -= 1 }
+    if o.otyp != k.POT_OIL && sees { g.say(.Dim, "The ${g.one_of(o)} evaporates.") }
+    let anger = true
+    let mut_heal = o.otyp == k.POT_FULL_HEALING || o.otyp == k.POT_EXTRA_HEALING || o.otyp == k.POT_HEALING || o.otyp == k.POT_RESTORE_ABILITY || o.otyp == k.POT_GAIN_ABILITY
+    let ill = o.otyp == k.POT_SICKNESS
+    if n == k.PM_PESTILENCE && (mut_heal && o.otyp != k.POT_RESTORE_ABILITY && o.otyp != k.POT_GAIN_ABILITY || ill) { let t = mut_heal; mut_heal = ill; ill = t }
+    if mut_heal {
+        anger = false
+        if g.lvl.mons[i].hp < g.lvl.mons[i].hpmax { g.lvl.mons[i].hp = g.lvl.mons[i].hpmax; if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} looks sound and hale again.") } }
+        g.lvl.mons[i].nosee = false
+        g.lvl.mons[i].blinded = 0
+    } else if ill {
+        if g.lvl.mons[i].resist_type(k.POISON_RES) || attack_of(n, k.AT_ANY, k.AD_DISE) is .Some(_) { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} looks unharmed.") } }
+        else { if g.lvl.mons[i].hp > 2 { g.lvl.mons[i].hp /= 2 }; if g.sees_mon(i) { g.good("${g.Mon_nam(i)} looks rather ill.") } }
+    } else {
+        match o.otyp {
+            k.POT_CONFUSION => if !g.mon_resists(i, k.POTION_CLASS) { g.lvl.mons[i].conf = true },
+            k.POT_BOOZE => if !g.mon_resists(i, k.POTION_CLASS) { g.lvl.mons[i].conf = true },
+            k.POT_INVISIBILITY => { let saw = g.sees_mon(i); anger = false; if o.cursed { if g.lvl.mons[i].invis { anger = true }; g.lvl.mons[i].perminvis = false; g.lvl.mons[i].invis = false } else { g.lvl.mons[i].perminvis = true; g.lvl.mons[i].invis = true }; if saw && !g.sees_mon(i) { g.pline("It vanishes!"); g.mark_unseen(x, y) } else if !saw && g.sees_mon(i) { g.pline("${g.Mon_nam(i)} appears!") } }
+            k.POT_SLEEPING => { let t = g.rnd(12); g.sleep_mon(i, t, k.POTION_CLASS); if g.lvl.mons[i].frozen > 0 && g.sees_mon(i) { g.good("${g.Mon_nam(i)} falls asleep.") } }
+            k.POT_PARALYSIS => if g.lvl.mons[i].can_move() { g.lvl.mons[i].frozen = g.rnd(25) },
+            k.POT_SPEED => { anger = false; g.change_speed(i, 1) }
+            k.POT_BLINDNESS => if !f1(n, k.M1_NOEYES) { let t = 64 + g.rn2(32) + (if g.mon_resists(i, k.POTION_CLASS) { 0 } else { g.rn2(32) }); g.lvl.mons[i].blinded = min(g.lvl.mons[i].blinded + t, 127) },
+            k.POT_WATER => anger = g.holy_splash(i, o)?,
+            k.POT_OIL => if o.lit { let d = g.d(4, 4); g.explode(x, y, 1, d, "a burning potion of oil", true)? },
+            k.POT_ACID => if !g.lvl.mons[i].resist_type(k.ACID_RES) && !g.mon_resists(i, k.POTION_CLASS) { g.pline("${g.Mon_nam(i)} shrieks in pain!"); g.wake_near(x, y, mt(n).lvl * 10, false); g.lvl.mons[i].hp -= g.d(if o.cursed { 2 } else { 1 }, if o.blessed { 4 } else { 8 }); if g.lvl.mons[i].hp <= 0 { g.killed(i, false)? } },
+            k.POT_POLYMORPH => { let _ = g.zap_mon(i, k.WAN_POLYMORPH, false)? }
+            _ => (),
+        }
+    }
+    if g.mon_i(id) is .Some(q) { if g.lvl.mons[q].hp > 0 { if anger { g.wakeup(q, true) } else { g.lvl.mons[q].sleeping = false } } }
+    let d = g.udist(x, y)
+    if d == 0 || d < 3 && g.one(max((1 + g.acurr(k.A_DEX)) / 2, 1)) { g.vapors(o)? }
+    if o.unpaid { g.bill_lost(o) }
+}
+/// Changes a monster's speed by a step up or down, as speed magic does.
+pub fn Game.change_speed(mut g: Game, i: u64, by: i64) {
+    let was = g.lvl.mons[i].speed
+    g.lvl.mons[i].permspeed = clamp(g.lvl.mons[i].permspeed + by, - 1, 1)
+    g.lvl.mons[i].speed = g.lvl.mons[i].permspeed
+    if g.lvl.mons[i].speed != was && g.sees_mon(i) && g.lvl.mons[i].can_move() { g.pline("${g.Mon_nam(i)} is suddenly moving ${if by > 0 { "faster" } else { "slower" }}.") }
+}
+fn Game.holy_splash(mut g: Game, i: u64, o: Obj) -> bool fails { Stop } {
+    let n = g.lvl.mons[i].num
+    if undead(n) || demon(n) || is_were(n) || is_vampire(n) || g.lvl.mons[i].cham >= 0 && is_vampire(g.lvl.mons[i].cham) {
+        if o.blessed { g.good("${g.Mon_nam(i)} shrieks in pain!"); g.wake_near(g.lvl.mons[i].x, g.lvl.mons[i].y, mt(n).lvl * 10, false); g.lvl.mons[i].hp -= g.d(2, 6); if g.lvl.mons[i].hp <= 0 { g.killed(i, false)? } else if is_were(n) && !f2(n, k.M2_HUMAN) { g.flip_were(i) } }
+        else if o.cursed { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} looks healthier.") }; g.lvl.mons[i].hp = min(g.lvl.mons[i].hp + g.d(2, 6), g.lvl.mons[i].hpmax); if is_were(n) && f2(n, k.M2_HUMAN) { g.flip_were(i) }; return false }
+    } else if n == k.PM_GREMLIN { let _ = g.clone_mon(i); return false }
+    else if n == k.PM_IRON_GOLEM { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} rusts.") }; g.lvl.mons[i].hp -= g.rnd(6); if g.lvl.mons[i].hp <= 0 { g.killed(i, false)? } }
+    true
+}
+/// A potion breaks on the hero or on the floor.
+pub fn Game.potion_breaks(mut g: Game, move o: Obj, x: i64, y: i64, on_hero: bool) fails { Stop } {
+    if on_hero {
+        g.bad("The flask crashes on your head and breaks into shards.")
+        let n = g.rnd(2)
+        g.hit_physical(n, "a thrown potion")?
+        if o.otyp == k.POT_OIL && o.lit { let d = g.d(4, 4); g.explode(g.u.x, g.u.y, 1, d, "a burning potion of oil", false)? }
+        else if o.otyp == k.POT_POLYMORPH { g.pline("You feel a little strange."); if !g.prop(k.UNCHANGING) && !g.prop(k.ANTIMAGIC) { g.polyself(- 1)? } }
+        else if o.otyp == k.POT_ACID && !g.resists(k.ACID_RES) { g.bad("This burns!"); let d = g.d(if o.cursed { 2 } else { 1 }, if o.blessed { 4 } else { 8 }); g.hit_physical(d, "a potion of acid")? }
+        g.vapors(o)?
+        return
+    }
+    if o.otyp == k.POT_OIL && o.lit { let d = g.d(4, 4); g.explode(x, y, 1, d, "a burning potion of oil", true)?; return }
+    if g.udist(x, y) < 3 && !(g.lvl.id.dnum == DN_PLANES && g.at_water()) { g.vapors(o)? }
+}
+
+// ---- dipping ----------------------------------------------------------------------------
+
+pub fn Game.dip(mut g: Game) fails { Stop } {
+    let Some(p) = g.choose("Dip what?", g.letters(F_DIP), false, false)? else { return }
+    let i = p.i.to_u64()
+    let id = g.inv[i].id
+    let t = g.typ(g.u.x, g.u.y)
+    let what = g.yname(g.inv[i])
+    if !g.levitating() {
+        if t == k.FOUNTAIN { if g.yes("Dip $what into the fountain?")? { g.did_move = true; g.dip_fountain(id)?; return } }
+        if t == k.SINK { if g.yes("Hold $what under the tap?")? { g.did_move = true; g.dip_sink(id)?; return } }
+        if g.is_pool(g.u.x, g.u.y) { if g.yes("Dip $what into the water?")? { g.did_move = true; g.wet_carried(id); return } }
+    }
+    let Some(q) = g.choose("Dip $what into what?", g.letters(F_DRINK), false, false)? else { return }
+    if g.inv[q.i.to_u64()].cls != k.POTION_CLASS { g.pline("That is a silly thing to dip into."); return }
+    g.did_move = true
+    g.dip_into(id, g.inv[q.i.to_u64()].id)?
+}
+/// Water on something carried. True if it changed.
+fn Game.wet_carried(mut g: Game, id: i64) -> bool {
+    let Some(i) = g.inv_by_id(id) else { return false }
+    let o = std.mem.replace(mut g.inv[i], Obj {})
+    let before = (o.otyp, o.ero, o.spe, o.cursed)
+    let gone = g.wet_obj(mut o, false)
+    let after = (o.otyp, o.ero, o.spe, o.cursed)
+    g.inv[i] = move o
+    if gone { g.useup_all(i); return true }
+    before.0 != after.0 || before.1 != after.1 || before.2 != after.2
+}
+fn Game.brew(mut g: Game, a: Obj, b: i64) -> i64 {
+    let (x, y) = (a.otyp, b)
+    if a.cls == k.POTION_CLASS && (y == k.POT_GAIN_LEVEL || y == k.POT_GAIN_ENERGY || y == k.POT_HEALING || y == k.POT_EXTRA_HEALING || y == k.POT_FULL_HEALING || y == k.POT_ENLIGHTENMENT || y == k.POT_FRUIT_JUICE) && !(x == k.POT_GAIN_LEVEL || x == k.POT_GAIN_ENERGY || x == k.POT_HEALING || x == k.POT_EXTRA_HEALING || x == k.POT_FULL_HEALING || x == k.POT_ENLIGHTENMENT || x == k.POT_FRUIT_JUICE) { let t = x; x = y; y = t }
+    let heals = x == k.POT_HEALING || x == k.POT_EXTRA_HEALING || x == k.POT_FULL_HEALING
+    if x == k.POT_HEALING && y == k.POT_SPEED { return k.POT_EXTRA_HEALING }
+    if heals && (y == k.POT_GAIN_LEVEL || y == k.POT_GAIN_ENERGY) { return if x == k.POT_HEALING { k.POT_EXTRA_HEALING } else if x == k.POT_EXTRA_HEALING { k.POT_FULL_HEALING } else { k.POT_GAIN_ABILITY } }
+    if heals || x == k.UNICORN_HORN { if y == k.POT_SICKNESS { return k.POT_FRUIT_JUICE }; if y == k.POT_HALLUCINATION || y == k.POT_BLINDNESS || y == k.POT_CONFUSION { return k.POT_WATER }; return 0 }
+    if x == k.AMETHYST { return if y == k.POT_BOOZE { k.POT_FRUIT_JUICE } else { 0 } }
+    if x == k.POT_GAIN_LEVEL || x == k.POT_GAIN_ENERGY { return if y == k.POT_CONFUSION { if g.rn2(3) != 0 { k.POT_BOOZE } else { k.POT_ENLIGHTENMENT } } else if y == k.POT_HEALING { k.POT_EXTRA_HEALING } else if y == k.POT_EXTRA_HEALING { k.POT_FULL_HEALING } else if y == k.POT_FULL_HEALING { k.POT_GAIN_ABILITY } else if y == k.POT_FRUIT_JUICE { k.POT_SEE_INVISIBLE } else if y == k.POT_BOOZE { k.POT_HALLUCINATION } else { 0 } }
+    if x == k.POT_FRUIT_JUICE { return if y == k.POT_SICKNESS { k.POT_SICKNESS } else if y == k.POT_ENLIGHTENMENT || y == k.POT_SPEED { k.POT_BOOZE } else if y == k.POT_GAIN_LEVEL || y == k.POT_GAIN_ENERGY { k.POT_SEE_INVISIBLE } else { 0 } }
+    if x == k.POT_ENLIGHTENMENT { return if y == k.POT_LEVITATION { if g.rn2(3) != 0 { k.POT_GAIN_LEVEL } else { 0 } } else if y == k.POT_FRUIT_JUICE { k.POT_BOOZE } else if y == k.POT_BOOZE { k.POT_CONFUSION } else { 0 } }
+    0
+}
+fn Game.dip_into(mut g: Game, id: i64, pid: i64) fails { Stop } {
+    let (Some(i), Some(j)) = (g.inv_by_id(id), g.inv_by_id(pid)) else { return }
+    let o = g.inv[i].clone()
+    let p = g.inv[j].clone()
+    if id == pid && p.quan == 1 { g.pline("That is a potion bottle, not a Klein bottle!"); g.did_move = false; return }
+    let name = cap(g.yname(o))
+    if p.otyp == k.POT_WATER {
+        if p.blessed || p.cursed {
+            if p.blessed && (o.cursed || !o.blessed) || p.cursed && (o.blessed || !o.cursed) {
+                let c: str = if p.blessed { if o.cursed { "amber" } else { "light blue" } } else if o.blessed { "brown" } else { "black" }
+                let plain = !o.cursed && !o.blessed
+                if !g.blind() { let h = g.hcolor(c); g.pline(if plain { "$name ${o.v("glow")} with ${an(h)} aura." } else { "$name ${o.v("glow")} $h." }) }
+                if p.blessed { if o.cursed { g.inv[i].uncurse() } else { g.inv[i].bless() } } else if o.blessed { g.inv[i].blessed = false } else { g.inv[i].curse() }
+                g.inv[i].bknown = !g.blind() && !g.hallu()
+                g.use_one(pid)
+                g.update_worn()
+                return
+            }
+            g.pline("Interesting...")
+            return
+        }
+        if g.wet_carried(id) { g.learn(k.POT_WATER) } else { g.pline("${cap(g.yname(o))} ${o.v("get")} wet.") }
+        g.use_one(pid)
+        return
+    }
+    if o.otyp == k.POT_POLYMORPH || p.otyp == k.POT_POLYMORPH {
+        let target = if o.otyp == k.POT_POLYMORPH { pid } else { id }
+        let used = if o.otyp == k.POT_POLYMORPH { id } else { pid }
+        let Some(q) = g.inv_by_id(target) else { return }
+        if g.inv[q].is_unique() || g.inv[q].art > 0 || g.inv[q].otyp == k.WAN_POLYMORPH || g.inv[q].otyp == k.SPE_POLYMORPH || g.inv[q].otyp == k.POT_POLYMORPH { g.pline("Nothing happens."); return }
+        g.u.conduct[C_POLYPILE] += 1
+        let was = g.inv[q].otyp
+        let c = g.inv[q].clone()
+        let nw = g.poly_obj(c, 0)
+        nw.let_ = g.inv[q].let_
+        let changed = nw.otyp != was
+        if changed && g.inv[q].worn != 0 { nw.worn = 0 }
+        g.inv[q] = move nw
+        g.update_worn()
+        if changed { g.learn(k.POT_POLYMORPH); g.prinv(q) } else { g.pline("Nothing seems to happen.") }
+        g.use_one(used)
+        g.after_change()?
+        return
+    }
+    if o.cls == k.POTION_CLASS && o.otyp != p.otyp { g.mix(id, pid)?; return }
+    if p.otyp == k.POT_ACID && o.otyp == k.CORPSE && o.mnum == k.PM_LICHEN { g.pline("The lichen corpse turns ${if p.ero > 0 { "orange" } else { "red" }} around the edges."); g.learn(k.POT_ACID); return }
+    let edged = o.cls == k.WEAPON_CLASS && (o.is_missile() || o.is_ammo())
+    if edged {
+        if p.otyp == k.POT_SICKNESS && !o.poisoned { g.good("The ${g.one_of(p)} forms a coating on ${g.tname(o)}."); g.inv[i].poisoned = true; g.learn(k.POT_SICKNESS); g.use_one(pid); return }
+        if o.poisoned && (p.otyp == k.POT_HEALING || p.otyp == k.POT_EXTRA_HEALING || p.otyp == k.POT_FULL_HEALING) { g.pline("A coating wears off ${g.tname(o)}."); g.inv[i].poisoned = false; g.use_one(pid); return }
+    }
+    if p.otyp == k.POT_ACID { if g.erode(i, 3, true) || g.inv_by_id(id) is .None { g.use_one(pid); return } }
+    if p.otyp == k.POT_OIL {
+        if p.cursed { g.bad("The potion spills and covers your fingers with oil."); let n = g.d(2, 10); g.add_timeout(k.GLIB, n); g.use_one(pid); return }
+        if o.otyp == k.OIL_LAMP || o.otyp == k.MAGIC_LAMP {
+            if o.lit || p.lit { g.use_one(pid); let d = g.d(6, 6); g.explode(g.u.x, g.u.y, 1, d, "an oil explosion", true)?; g.exercise(k.A_WIS, false); return }
+            if o.otyp == k.MAGIC_LAMP && o.spe == 0 { g.inv[i].otyp = k.OIL_LAMP; g.inv[i].age = 0 }
+            if g.inv[i].age > 1000 { g.pline("$name is full.") } else { g.good("You fill ${g.yname(o)} with oil."); if g.inv_by_id(pid) is .Some(q) { g.usage(q, false) }; g.inv[i].age = min(g.inv[i].age + (if p.ero > 0 { 3 } else { 4 }) * 200, 1500); g.inv[i].spe = 1; g.learn(k.POT_OIL); g.use_one(pid); g.exercise(k.A_WIS, true) }
+            return
+        }
+        if o.is_weapon() {
+            if o.is_ammo() || o.ero == 0 && o.ero2 == 0 { g.pline("$name ${o.v("gleam")} with an oily sheen.") }
+            else { g.good("$name ${if o.quan == 1 { "is" } else { "are" }} less ${if o.ero > 0 && o.ero2 > 0 { "corroded and rusty" } else if o.ero > 0 { "rusty" } else { "corroded" }}."); g.inv[i].ero = max(o.ero - 1, 0); g.inv[i].ero2 = max(o.ero2 - 1, 0) }
+            g.learn(k.POT_OIL)
+            g.use_one(pid)
+            return
+        }
+    }
+    if o.otyp == k.UNICORN_HORN || o.otyp == k.AMETHYST {
+        let r = g.brew(o, p.otyp)
+        if r > 0 {
+            let q = g.take_some(j, 1)
+            q.otyp = r
+            q.blessed = false
+            q.cursed = if r == k.POT_WATER { false } else { o.cursed }
+            q.ero = 0
+            q.bknown = false
+            q.dknown = !g.blind()
+            g.pline("The potion ${if r == k.POT_WATER { "clears" } else { "turns ${g.odesc(r)}" }}.")
+            g.hand_over(move q, "")
+            return
+        }
+    }
+    g.pline("Interesting...")
+}
+fn Game.mix(mut g: Game, id: i64, pid: i64) fails { Stop } {
+    let (Some(i), Some(j)) = (g.inv_by_id(id), g.inv_by_id(pid)) else { return }
+    let p = g.inv[j].clone()
+    let r = g.brew(g.inv[i], p.otyp)
+    let magic = if r > 0 { ot(r).magic } else { g.inv[i].t().magic || p.t().magic }
+    let amt = g.inv[i].quan
+    if amt > (if g.inv[i].ero > 0 { 2 } else if magic { 3 } else { 7 }) { amt = if g.inv[i].ero > 0 { 2 } else if magic { g.rnd(min(amt, 8) - 2) + 2 } else { g.rnd(amt - 6) + 6 } }
+    let o = g.take_some(i, amt)
+    g.pline("The ${g.xname(o)} ${o.v("mix")} with ${if p.quan > 1 { "one of " } else { "" }}${g.tname(p)}...")
+    g.use_one(pid)
+    if o.cursed || o.otyp == k.POT_ACID || o.otyp == k.POT_OIL && o.lit || g.one(if g.worn_type(k.W_ARMC) == k.ALCHEMY_SMOCK { 30 } else { 10 }) {
+        g.alert("BOOM! They explode!")
+        g.wake_near(g.u.x, g.u.y, 81, false)
+        g.exercise(k.A_STR, false)
+        g.vapors(o)?
+        let n = amt + g.rnd(9)
+        g.losehp(n, "an alchemic blast")?
+        return
+    }
+    o.blessed = false
+    o.cursed = false
+    o.bknown = false
+    o.dknown = !g.blind() && !g.hallu()
+    if r > 0 { o.otyp = r } else {
+        let w: i64 = if o.ero > 0 { 1 } else { g.rnd(8) }
+        if w == 1 { o.otyp = k.POT_WATER } else if w <= 3 { o.otyp = k.POT_SICKNESS } else if w == 4 { o.otyp = g.random_type(k.POTION_CLASS) } else { g.pline("The mixture ${if g.blind() { "" } else { "glows brightly and " }}evaporates."); return }
+    }
+    o.ero = if o.otyp == k.POT_WATER { 0 } else { 1 }
+    if o.otyp == k.POT_WATER { g.pline("The mixture bubbles${if g.blind() { "" } else { ", then clears" }}.") } else if !g.blind() { g.pline("The mixture looks ${g.odesc(o.otyp)}.") }
+    g.hand_over(move o, "")
+}
+
+// ---- fountains and sinks ----------------------------------------------------------------
+
+fn Game.spawn_here(mut g: Game, m: i64) -> Option<u64> { let id = g.makemon(m, g.u.x, g.u.y, MM_NOMSG); if id == 0 { .None } else { g.mon_i(id) } }
+fn Game.snakes(mut g: Game) { if g.vit[k.PM_WATER_MOCCASIN.to_u64()].gone & k.G_GONE == 0 { g.alert(if g.blind() { "You hear something hissing!" } else { "An endless stream of snakes pours forth!" }); let n = g.rn1(5, 2); for _ in 0..n { let _ = g.spawn_here(k.PM_WATER_MOCCASIN) } } else { g.pline("The fountain bubbles furiously for a moment, then calms.") } }
+fn Game.water_demon(mut g: Game) fails { Stop } {
+    if g.spawn_here(k.PM_WATER_DEMON) is .Some(i) {
+        g.alert(if g.blind() { "You feel the presence of evil." } else { "You unleash ${g.a_mon(i)}!" })
+        if g.rnd(100) > 80 + g.difficulty() { let id = g.lvl.mons[i].id; g.good("Grateful for ${his(g.lvl.mons[i])} release, ${he(g.lvl.mons[i])} grants you a wish!"); g.make_wish()?; if g.mon_i(id) is .Some(q) { g.vanish(q) } }
+    } else { g.pline("The fountain bubbles furiously for a moment, then calms.") }
+}
+fn Game.water_nymph(mut g: Game) { if g.spawn_here(k.PM_WATER_NYMPH) is .Some(i) { g.lvl.mons[i].sleeping = false; g.alert(if g.blind() { "You hear a seductive voice." } else { "You attract ${g.a_mon(i)}!" }) } else { g.pline("A large bubble rises to the surface and pops.") } }
+fn Game.find_gem(mut g: Game) { g.good(if g.blind() { "You feel a gem here!" } else { "You spot a gem in the sparkling waters!" }); let t = g.rn1(k.LUCKSTONE - k.DILITHIUM_CRYSTAL, k.DILITHIUM_CRYSTAL); let _ = g.mksobj_at(t, g.u.x, g.u.y); g.mark_ftn(SEEN_FTN); g.exercise(k.A_WIS, true) }
+fn Game.mark_ftn(mut g: Game, b: i64) { g.set_flags(g.u.x, g.u.y, g.flags(g.u.x, g.u.y) | b) }
+fn Game.gush(mut g: Game, drinking: bool) fails { Stop } {
+    let n: i64 = 0
+    for x in g.u.x - 6..g.u.x + 7 { for y in g.u.y - 6..g.u.y + 7 { if !isok(x, y) || !g.couldsee(x, y) || (x + y) % 2 == 1 || g.one(1 + distmin(g.u.x, g.u.y, x, y)) == false || g.typ(x, y) != k.ROOM || g.boulder_at(x, y) || x == g.u.x && y == g.u.y || g.stair_at(x, y) is .Some(_) || g.trap_at(x, y) is .Some(_) { continue }; n += 1; g.set_typ(x, y, k.POOL); g.vision_stale = true; if g.mon_at(x, y) is .Some(i) { let _ = g.in_trouble(i)? } } }
+    if n > 0 { g.pline("Water gushes forth from the overflowing fountain!") } else if drinking { g.pline("Your thirst is quenched.") } else { g.pline("Water sprays all over you.") }
+}
+/// A fountain may run dry after use.
+pub fn Game.dry_up(mut g: Game, x: i64, y: i64, mine: bool) {
+    if g.typ(x, y) != k.FOUNTAIN { return }
+    if g.rn2(3) != 0 && !has(g.flags(x, y), WARNED_FTN) { return }
+    if mine && g.lvl.town && !has(g.flags(x, y), WARNED_FTN) {
+        g.set_flags(x, y, g.flags(x, y) | WARNED_FTN)
+        for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 && is_watch(g.lvl.mons[i].num) && g.lvl.mons[i].peaceful && g.cansee(g.lvl.mons[i].x, g.lvl.mons[i].y) { g.alert("${g.Mon_nam(i)} yells:"); g.verb("Hey, stop using the fountain!"); return } }
+        g.pline("The flow reduces to a trickle.")
+        return
+    }
+    if g.cansee(x, y) { g.pline("The fountain dries up!") }
+    g.set_typ(x, y, k.ROOM)
+    g.set_flags(x, y, 0)
+    g.vision_stale = true
+    if mine && g.lvl.town { g.anger_watch() }
+}
+fn Game.drink_fountain(mut g: Game) fails { Stop } {
+    let magic = has(g.flags(g.u.x, g.u.y), BLESSED_FTN)
+    let fate = g.rnd(30)
+    if magic && g.u.luck >= 0 && fate >= 10 {
+        g.good("Wow! This makes you feel great!")
+        for a in 0..6u64 { g.u.attr[a] = max(g.u.attr[a], g.u.amax[a]) }
+        let a = g.rn2(6)
+        for _ in 0..6 { if g.adjattr(a, 1, g.u.luck < 4) && g.u.luck < 4 { break }; a = (a + 1) % 6 }
+        g.pline("A wisp of vapor escapes the fountain...")
+        g.exercise(k.A_WIS, true)
+        g.set_flags(g.u.x, g.u.y, g.flags(g.u.x, g.u.y) & ~BLESSED_FTN)
+        return
+    }
+    if fate < 10 { g.pline("The cool draught refreshes you."); let n = g.rnd(10); g.feed(n); if magic { return } }
+    else {
+        match fate {
+            19 => { g.pline("You feel self-knowledgeable..."); g.enlighten()?; g.exercise(k.A_WIS, true); g.pline("The feeling subsides.") }
+            20 => { g.bad("The water is foul! You gag and vomit."); g.u.hunger -= g.rn1(20, 11); g.vomit() }
+            21 => { g.bad("The water is contaminated!"); if g.resists(k.POISON_RES) { g.pline("Perhaps it is runoff from the nearby ${g.opts.fruit} farm."); let n = g.rnd(4); g.losehp(n, "an unrefrigerated sip of juice")? } else { let (a, b) = (g.rn1(4, 3), g.rnd(10)); g.lose_attr(k.A_STR, a, "contaminated water")?; g.losehp(b, "contaminated water")? }; g.exercise(k.A_CON, false) }
+            22 => g.snakes(),
+            23 => g.water_demon()?,
+            24 => { g.bad("This water's no good!"); g.u.hunger -= g.rn1(20, 11); g.exercise(k.A_CON, false); for j in 0..g.inv.len() { if g.inv[j].cls != k.COIN_CLASS && !g.inv[j].cursed && g.one(5) { g.inv[j].curse() } } }
+            25 => { g.pline(if g.blind() { "You feel very self-conscious. Then it passes." } else { "You see an image of someone stalking you. But it disappears." }); g.grant(k.SEE_INVIS, FROM_OUTSIDE); g.exercise(k.A_WIS, true) }
+            26 => { if !g.detect_monsters(false)? { g.pline("The water tastes like nothing.") }; g.exercise(k.A_WIS, true) }
+            27 => if !has(g.flags(g.u.x, g.u.y), SEEN_FTN) { g.find_gem() } else { g.water_nymph() },
+            28 => g.water_nymph(),
+            29 => { g.pline("This water gives you bad breath!"); for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 { g.monflee(i, 0, false, false) } } }
+            30 => g.gush(true)?,
+            _ => g.pline("This tepid water is tasteless."),
+        }
+    }
+    g.dry_up(g.u.x, g.u.y, true)
+}
+fn Game.dip_fountain(mut g: Game, id: i64) fails { Stop } {
+    let Some(i) = g.inv_by_id(id) else { return }
+    if g.inv[i].otyp == k.LONG_SWORD && g.inv[i].quan == 1 && g.u.level >= 5 && g.inv[i].art == 0 && !g.arts[k.ART_EXCALIBUR.to_u64()] && g.one(if g.is_role(k.PM_KNIGHT) { 6 } else { 30 }) {
+        if g.u.align <= 0 {
+            g.bad("A freezing mist rises from the water and envelopes the sword.")
+            g.pline("The fountain disappears!")
+            g.inv[i].curse()
+            if g.inv[i].spe > - 6 && g.one(3) { g.inv[i].spe -= 1 }
+            g.inv[i].proof = false
+            g.exercise(k.A_WIS, false)
+        } else {
+            g.good("From the murky depths, a hand reaches up to bless the sword.")
+            g.pline("As the hand retreats, the fountain disappears.")
+            g.inv[i].art = k.ART_EXCALIBUR
+            g.inv[i].name = "Excalibur"
+            g.arts[k.ART_EXCALIBUR.to_u64()] = true
+            g.inv[i].bless()
+            g.inv[i].bknown = true
+            g.inv[i].ero = 0
+            g.inv[i].ero2 = 0
+            g.inv[i].proof = true
+            g.exercise(k.A_WIS, true)
+        }
+        g.update_worn()
+        g.set_typ(g.u.x, g.u.y, k.ROOM)
+        g.set_flags(g.u.x, g.u.y, 0)
+        g.vision_stale = true
+        if g.lvl.town { g.anger_watch() }
+        return
+    }
+    let wet = g.wet_carried(id)
+    if g.inv_by_id(id) is .None || wet && g.one(2) { return }
+    let Some(q) = g.inv_by_id(id) else { return }
+    match g.rnd(30) {
+        16 => if g.inv[q].cls != k.COIN_CLASS && !g.inv[q].cursed { g.inv[q].curse(); g.pline("The water glows darkly for a moment.") },
+        21 => g.water_demon()?, 22 => g.water_nymph(), 23 => g.snakes(),
+        24 => if !has(g.flags(g.u.x, g.u.y), SEEN_FTN) { g.find_gem() } else { g.gush(false)? },
+        25 => g.gush(false)?,
+        26 => g.pline("A strange tingling runs up your arm."),
+        27 => g.pline("You feel a sudden chill."),
+        28 => { g.pline("An urge to take a bath overwhelms you."); let m = g.gold(); if m > 10 { let n = max(g.rnd(m) / 10, 1); let _ = g.take_gold(n); g.bad("You lost some of your gold in the fountain!") } }
+        29 => if !has(g.flags(g.u.x, g.u.y), SEEN_FTN) { g.mark_ftn(SEEN_FTN); let n = g.rnd(max(g.dgn[g.lvl.id.dnum.to_u64()].levels - g.lvl.id.dlev + 1, 1) * 2) + 5; g.mkgold(n, g.u.x, g.u.y); g.good("Far below you, you see coins glistening in the water."); g.exercise(k.A_WIS, true) },
+        n => if n >= 17 && n <= 20 { if g.inv[q].cursed { g.good("The water glows for a moment."); g.inv[q].uncurse() } else { g.pline("A feeling of loss comes over you.") } } else if !wet { g.pline("Nothing seems to happen.") },
+    }
+    g.dry_up(g.u.x, g.u.y, true)
+}
+fn Game.break_sink(mut g: Game) { g.pline("The pipes break! Water spurts out!"); g.set_typ(g.u.x, g.u.y, k.FOUNTAIN); g.set_flags(g.u.x, g.u.y, SEEN_FTN); g.vision_stale = true }
+fn Game.drink_sink(mut g: Game) fails { Stop } {
+    match g.rn2(20) {
+        0 => g.pline("You take a sip of very cold water."),
+        1 => g.pline("You take a sip of very warm water."),
+        2 => { g.pline("You take a sip of scalding hot water."); if g.resists(k.FIRE_RES) { g.pline("It seems quite tasty.") } else { let n = g.rnd(6); g.losehp(n, "sipping boiling water")? } }
+        3 => if g.spawn_here(k.PM_SEWER_RAT) is .Some(i) { g.alert("Eek! There's ${if g.sees_mon(i) { g.a_mon(i) } else { "something squirmy" }} in the sink!") } else { g.pline("The sink seems quite dirty.") },
+        4 => { let o = g.mksobj(g.rn1(k.POT_WATER - k.POT_GAIN_ABILITY, k.POT_GAIN_ABILITY), false, false); o.dknown = !g.blind() && !g.hallu(); g.pline("Some ${if g.blind() { "odd" } else { g.odesc(o.otyp) }} liquid flows from the faucet."); g.potion_effect(o)? }
+        5 => if !has(g.flags(g.u.x, g.u.y), RING_GONE) { g.good("You find a ring in the sink!"); g.mkobj_at(k.RING_CLASS, g.u.x, g.u.y); g.mark_ftn(RING_GONE); g.exercise(k.A_WIS, true) } else { g.pline("Some dirty water backs up in the drain.") },
+        6 => g.break_sink(),
+        7 => { g.alert("The water moves as though of its own will!"); if g.spawn_here(k.PM_WATER_ELEMENTAL) is .None { g.pline("But it quiets down.") } }
+        8 => { g.pline("Yuk, this water tastes awful."); g.more_exp(1, 0) }
+        9 => { g.bad("Gaggg... this tastes like sewage! You vomit."); g.u.hunger -= g.rn1(max(30 - g.acurr(k.A_CON), 1), 11); g.vomit() }
+        10 => { g.bad("This water contains toxic wastes!"); if !g.prop(k.UNCHANGING) { g.pline("You undergo a freakish metamorphosis!"); g.polyself(- 1)? } }
+        11 => g.hear("clanking from the pipes..."),
+        12 => g.hear("snatches of song from among the sewers..."),
+        13 => { g.bad("Ew, what a stench!"); g.gas_cloud(g.u.x, g.u.y, 1, 4, false) }
+        _ => g.pline("You take a sip of ${if g.rn2(3) != 0 { if g.one(2) { "cold" } else { "warm" } } else { "hot" }} water."),
+    }
+}
+fn Game.dip_sink(mut g: Game, id: i64) fails { Stop } {
+    let Some(i) = g.inv_by_id(id) else { return }
+    let fresh = !has(g.flags(g.u.x, g.u.y), RING_GONE)
+    if g.one(if fresh { 25 } else { 15 }) { g.break_sink(); return }
+    let o = g.inv[i].clone()
+    if o.cls != k.POTION_CLASS { g.pline("You hold ${g.tname(o)} under the tap."); if !g.wet_carried(id) { g.pline("Nothing seems to happen.") }; return }
+    g.pline("You pour ${if o.quan > 1 { "one of " } else { "" }}${g.tname(o)} down the drain.")
+    g.use_one(id)
+    match o.otyp {
+        k.POT_POLYMORPH => {
+            g.learn_from(o)
+            let t = match g.rn2(4) { 0 => k.FOUNTAIN, 1 => k.THRONE, 2 => k.ALTAR, _ => k.ROOM }
+            g.pline("The sink transforms into ${match t { k.FOUNTAIN => "a fountain", k.THRONE => "a throne", k.ALTAR => "an altar", _ => "a grave" }}!")
+            if t == k.ROOM { g.make_grave(g.u.x, g.u.y, "") } else { g.set_typ(g.u.x, g.u.y, t); g.set_flags(g.u.x, g.u.y, if t == k.ALTAR { align_mask(g.rn2(3) - 1) } else { 0 }) }
+            g.vision_stale = true
+        }
+        k.POT_OIL => { g.pline("It leaves an oily film on the basin."); g.learn_from(o) }
+        k.POT_ACID => { g.pline("The drain seems less clogged."); g.learn_from(o) }
+        k.POT_LEVITATION => { g.pline(if fresh { "Muddy waste pops up from the drain, and something glitters in it!" } else { "Muddy waste pops up from the drain." }); if fresh { g.mkobj_at(k.RING_CLASS, g.u.x, g.u.y); g.mark_ftn(RING_GONE) }; g.learn_from(o) }
+        k.POT_OBJECT_DETECTION => { g.pline(if fresh { "You sense a ring lost down the drain." } else { "Nothing seems to happen." }); if fresh { g.learn_from(o) } }
+        k.POT_GAIN_LEVEL => g.pline("Nothing seems to happen."), k.POT_GAIN_ENERGY => g.pline("Nothing seems to happen."), k.POT_MONSTER_DETECTION => g.pline("Nothing seems to happen."),
+        k.POT_FRUIT_JUICE => g.pline("Nothing seems to happen."), k.POT_WATER => g.pline("Nothing seems to happen."),
+        _ => { g.pline("A wisp of vapor rises up..."); g.vapors(o)? }
+    }
+}

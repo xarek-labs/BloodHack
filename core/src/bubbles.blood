@@ -1,0 +1,156 @@
+/// The air bubbles of the Plane of Water and the clouds of the Plane of Air: how they are made,
+/// how they drift, and what they carry along. After NetHack's mkmaze.c; a modified version,
+/// 2026-12-28; see LICENSE.
+namespace nh
+
+/// The rows of each size of bubble, one bit for each square.
+const SHAPES: [[i64; 4]; 7] = [[3, 0, 0, 0], [7, 7, 0, 0], [6, 15, 6, 0], [14, 31, 14, 0], [30, 63, 63, 30], [62, 127, 127, 62], [126, 255, 255, 126]]
+const WIDTHS: [i64; 7] = [2, 3, 4, 5, 6, 7, 8]
+const HEIGHTS: [i64; 7] = [1, 2, 3, 3, 4, 4, 4]
+/// How far they may drift.
+const BX0: i64 = 4
+const BY0: i64 = 2
+const BX1: i64 = 77
+const BY1: i64 = 19
+
+fn Bubble.wide(b: Bubble) -> i64 { WIDTHS[b.size.to_u64()] }
+fn Bubble.tall(b: Bubble) -> i64 { HEIGHTS[b.size.to_u64()] }
+fn Bubble.holds(b: Bubble, x: i64, y: i64) -> bool {
+    if x < b.x || y < b.y || x >= b.x + b.wide() || y >= b.y + b.tall() { return false }
+    SHAPES[b.size.to_u64()][(y - b.y).to_u64()] >> (x - b.x) & 1 != 0
+}
+/// Fills the plane with water or air, and puts the first bubbles or clouds in it.
+pub fn Game.first_bubbles(mut g: Game) {
+    let water = g.at_water()
+    let base: i64 = if water { k.WATER } else { k.AIR }
+    for x in 1..COLNO { for y in 0..ROWNO { if g.typ(x, y) == k.STONE { g.set_typ(x, y, base) } } }
+    let (sx, sy) = if water { (10 + g.rn2(10), 4 + g.rn2(4)) } else { (6 + g.rn2(4), 3 + g.rn2(3)) }
+    g.lvl.bubbles = []
+    let x = BX0
+    while x < BX1 {
+        let y = BY0
+        while y < BY1 {
+            let b = Bubble { x, y, size: g.rn2(7) }
+            b.x = min(b.x, BX1 - b.wide() + 1)
+            b.y = min(b.y, BY1 - b.tall() + 1)
+            b.ddx = 1 - g.rn2(3)
+            b.ddy = 1 - g.rn2(3)
+            g.lvl.bubbles.push(b)
+            g.fill_bubble(b, water)
+            y += sy
+        }
+        x += sx
+    }
+}
+fn Game.fill_bubble(mut g: Game, b: Bubble, water: bool) {
+    for x in b.x..b.x + b.wide() { for y in b.y..b.y + b.tall() { if b.holds(x, y) { g.set_typ(x, y, if water { k.AIR } else { k.CLOUD }); g.set_lit(x, y, true) } } }
+}
+/// Moves one bubble, turning it back at the edges. Gives how far it went.
+fn Game.push_bubble(mut g: Game, i: u64, a0: i64, b0: i64) -> (i64, i64) {
+    let b = g.lvl.bubbles[i]
+    let (a, c): (i64, i64) = (0, 0)
+    let (side, end) = (false, false)
+    // Clouds move slowly.
+    if g.at_water() || g.one(6) {
+        a = sgn(a0)
+        c = sgn(b0)
+        let (w, h) = (b.x + b.wide() - 1, b.y + b.tall() - 1)
+        side = b.x <= BX0 || w >= BX1
+        end = b.y <= BY0 || h >= BY1
+        if b.x <= BX0 && a < 0 || w >= BX1 && a > 0 { a = - a }
+        if b.y <= BY0 && c < 0 || h >= BY1 && c > 0 { c = - c }
+        b.x += a
+        b.y += c
+    }
+    if side || end { if side { b.ddx = - b.ddx }; if end { b.ddy = - b.ddy } }
+    else if if b.ddx != 0 || b.ddy != 0 { g.one(20) } else { g.one(5) } { b.ddx = 1 - g.rn2(3); b.ddy = 1 - g.rn2(3) }
+    g.lvl.bubbles[i] = b
+    (a, c)
+}
+/// Which bubble a square belongs to. Where they overlap, the first or the last in turn has it, or
+/// everything would end up in one.
+fn Game.bubble_at(g: Game, x: i64, y: i64) -> Option<u64> {
+    let n = g.lvl.bubbles.len()
+    for q in 0..n { let i = if g.lvl.bubup { q } else { n - 1 - q }; if g.lvl.bubbles[i].holds(x, y) { return .Some(i) } }
+    .None
+}
+/// Once a turn everything drifts. Bubbles carry the hero, creatures, things and the way out.
+pub fn Game.drift(mut g: Game) fails { Stop } {
+    let water = g.at_water()
+    let n = g.lvl.bubbles.len()
+    if n == 0 { return }
+    let mons: Vec<Option<u64>> = []
+    let objs: Vec<Option<u64>> = []
+    let traps: Vec<Option<u64>> = []
+    let me: Option<u64> = if water { g.bubble_at(g.u.x, g.u.y) } else { .None }
+    if water {
+        for m in g.lvl.mons { let q: Option<u64> = if m.hp > 0 { g.bubble_at(m.x, m.y) } else { .None }; mons.push(q) }
+        for o in g.lvl.objs { objs.push(g.bubble_at(o.x, o.y)) }
+        for t in g.lvl.traps { traps.push(g.bubble_at(t.x, t.y)) }
+        for i in 0..n { let b = g.lvl.bubbles[i]; for x in b.x..b.x + b.wide() { for y in b.y..b.y + b.tall() { if b.holds(x, y) { g.set_typ(x, y, k.WATER) } } } }
+    } else {
+        for x in 1..COLNO { for y in 0..ROWNO {
+            // All air or all cloud around the edges looks strange.
+            let (a, b) = (x < BX0 || x > BX1, y < BY0 || y > BY1)
+            g.set_typ(x, y, if (a || b) && g.one(if a { 3 } else { 5 }) { k.CLOUD } else { k.AIR })
+            g.set_lit(x, y, true)
+        } }
+    }
+    g.lvl.bubup = !g.lvl.bubup
+    let went: Vec<(i64, i64)> = Vec.filled<(i64, i64)>(n, (0, 0))
+    for q in 0..n {
+        let i = if g.lvl.bubup { q } else { n - 1 - q }
+        let b = g.lvl.bubbles[i]
+        let (r, s) = (g.rn2(3), g.rn2(3))
+        went[i] = g.push_bubble(i, b.ddx + 1 - (if b.ddx == 0 { r } else if r != 0 { 1 } else { 0 }), b.ddy + 1 - (if b.ddy == 0 { s } else if s != 0 { 1 } else { 0 }))
+        let now = g.lvl.bubbles[i]
+        g.fill_bubble(now, water)
+    }
+    g.vision_stale = true
+    if !water { return }
+    for j in 0..objs.len() { if objs[j] is .Some(i) { let (a, c) = went[i]; g.lvl.objs[j].x += a; g.lvl.objs[j].y += c } }
+    for j in 0..traps.len() { if traps[j] is .Some(i) { let (a, c) = went[i]; g.lvl.traps[j].x += a; g.lvl.traps[j].y += c } }
+    if me is .Some(i) && !g.u.swallowed {
+        let (a, c) = went[i]
+        let (held, hidden, x0, y0) = (g.u.stuck, g.u.hidden, g.u.x0, g.u.y0)
+        g.u.x += a; g.u.y += c
+        g.u.stuck = held; g.u.hidden = hidden; g.u.x0 = x0 + a; g.u.y0 = y0 + c
+        if g.mon_i(g.u.steed) is .Some(s) { g.lvl.mons[s].x = g.u.x; g.lvl.mons[s].y = g.u.y }
+    }
+    // Everyone is moved first and then parted where two came to share a square.
+    for j in 0..mons.len() {
+        if mons[j] is .Some(i) && g.lvl.mons[j].id != g.u.steed {
+            let (a, c) = went[i]
+            g.lvl.mons[j].x += a
+            g.lvl.mons[j].y += c
+            for z in 0..g.lvl.mons[j].tail.len() { let p = g.lvl.mons[j].tail[z]; let to = Pos { x: p.x + a, y: p.y + c }; g.lvl.mons[j].tail[z] = if isok(to.x, to.y) { to } else { Pos { x: g.lvl.mons[j].x, y: g.lvl.mons[j].y } } }
+            if g.u.swallowed && g.u.stuck == g.lvl.mons[j].id { g.u.x = g.lvl.mons[j].x; g.u.y = g.lvl.mons[j].y }
+        }
+    }
+    let taken = Vec.filled<bool>((COLNO * ROWNO).to_u64(), false)
+    taken[tix(g.u.x, g.u.y)] = true
+    for j in 0..g.lvl.mons.len() {
+        if g.lvl.mons[j].hp <= 0 || g.lvl.mons[j].id == g.u.steed || g.u.swallowed && g.u.stuck == g.lvl.mons[j].id { continue }
+        let (x, y) = (g.lvl.mons[j].x, g.lvl.mons[j].y)
+        if !taken[tix(x, y)] { taken[tix(x, y)] = true; continue }
+        if g.near_spot(x, y, g.lvl.mons[j].num) is .Some(p) { g.put_mon(j, p.x, p.y); taken[tix(p.x, p.y)] = true } else { g.lvl.mons[j].hp = - 9999 }
+    }
+    if g.u.stuck != 0 && !g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { if !next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) { g.u.stuck = 0 } } else { g.u.stuck = 0 } }
+    // A bubble may have reached a hero who was in the water.
+    if g.u.underwater && !g.is_pool(g.u.x, g.u.y) { g.u.underwater = false; g.pline("You pop into an air bubble.") }
+}
+/// A hero who walks in a bubble may push it along.
+pub fn Game.steer_bubble(mut g: Game, a: i64, c: i64) {
+    if !g.at_water() || a == 0 && c == 0 { return }
+    if g.bubble_at(g.u.x, g.u.y) is .Some(i) { if g.one(2) { g.lvl.bubbles[i].ddx = a; g.lvl.bubbles[i].ddy = c } }
+}
+/// Water turns aside whoever moves in it. Gives the way the hero really goes.
+pub fn Game.friction(mut g: Game, a: i64, c: i64) -> (i64, i64) {
+    if (swimmer(g.form()) || g.prop(k.SWIMMING)) && g.rn2(4) != 0 { return (a, c) }
+    let (p, q) = (a, c)
+    if a != 0 && g.one(if c == 0 { 3 } else { 6 }) { p = 0; for _ in 0..40 { q = g.rn2(3) - 1; if q == 0 || isok(g.u.x, g.u.y + q) && g.is_pool(g.u.x, g.u.y + q) { break }; q = 0 } }
+    else if c != 0 && g.one(if a == 0 { 3 } else { 5 }) { q = 0; for _ in 0..40 { p = g.rn2(3) - 1; if p == 0 || isok(g.u.x + p, g.u.y) && g.is_pool(g.u.x + p, g.u.y) { break }; p = 0 } }
+    else { return (a, c) }
+    g.pline("Water turbulence affects your movements.")
+    (p, q)
+}
