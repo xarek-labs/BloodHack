@@ -1,0 +1,28 @@
+/// The shapes of the generated tables in `core/data`.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace data
+
+@derive(Copy)
+pub struct Attack { at: i64, ad: i64, n: i64, d: i64 }
+
+@derive(Copy)
+pub struct MonType { sym: i64, lvl: i64, mov: i64, ac: i64, mr: i64, aln: i64, geno: i64, wt: i64, nut: i64, snd: i64, siz: i64, res: i64, conv: i64, f1: i64, f2: i64, f3: i64, diff: i64, color: i64, atk: [Attack; 6] }
+
+@derive(Copy)
+pub struct ObjType { known: bool, merge: bool, uses_known: bool, magic: bool, charged: bool, unique: bool, nowish: bool, big: bool, tough: bool, dir: i64, mat: i64, sub: i64, prop: i64, cls: i64, delay: i64, color: i64, prob: i64, wt: i64, cost: i64, sdam: i64, ldam: i64, oc1: i64, oc2: i64, nut: i64 }
+
+pub struct ArtType { name: str, otyp: i64, spfx: i64, cspfx: i64, mtype: i64, attk: Attack, defn: Attack, cary: Attack, inv_prop: i64, aln: i64, role: i64, race: i64, gen_spe: i64, gift: i64, cost: i64, color: i64 }
+
+@derive(Copy)
+pub struct Advance { fix: i64, rnd: i64, lo_fix: i64, lo_rnd: i64, hi_fix: i64, hi_rnd: i64 }
+
+pub struct RoleType { name: str, name_f: str, ranks: [str; 9], ranks_f: [str; 9], lgod: str, ngod: str, cgod: str, code: str, home: str, inter: str, mnum: i64, pet: i64, leader: i64, guard: i64, nemesis: i64, enemy1: i64, enemy2: i64, enemy1s: i64, enemy2s: i64, arti: i64, allow: i64, base: [i64; 6], dist: [i64; 6], hp: Advance, en: Advance, xlev: i64, record: i64, spelbase: i64, spelheal: i64, spelshld: i64, spelarmr: i64, spelstat: i64, spelspec: i64, spelsbon: i64 }
+
+pub struct RaceType { name: str, adj: str, coll: str, code: str, mnum: i64, mummy: i64, zombie: i64, allow: i64, min: [i64; 6], max: [i64; 6], hp: Advance, en: Advance, self_mask: i64, lovers: i64, haters: i64 }
+
+@derive(Copy)
+pub struct StartItem { otyp: i64, spe: i64, cls: i64, min: i64, max: i64, bless: i64 }
+
+pub struct SymType { ch: i64, name: str, color: i64 }
+pub struct ClassSym { ch: i64, name: str, explain: str }
+pub struct ShopType { name: str, cls: i64, prob: i64, dist: i64, items: [(i64, i64); 9], keepers: str }

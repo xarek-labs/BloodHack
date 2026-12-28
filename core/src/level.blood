@@ -1,0 +1,1232 @@
+/// Squares, rooms and the making of ordinary levels.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+pub const DN_DOOM: i64 = 0
+pub const DN_HELL: i64 = 1
+pub const DN_MINES: i64 = 2
+pub const DN_QUEST: i64 = 3
+pub const DN_SOKO: i64 = 4
+pub const DN_KNOX: i64 = 5
+pub const DN_VLAD: i64 = 6
+pub const DN_PLANES: i64 = 7
+
+pub const XMAZE: i64 = 78
+pub const YMAZE: i64 = 20
+pub const NO_ROOM: u8 = 0
+pub const SHARED: u8 = 1
+pub const ROOMOFF: i64 = 3
+
+// ---- squares ----------------------------------------------------------------------------
+
+pub fn tix(x: i64, y: i64) -> u64 { (y * COLNO + x).to_u64() }
+pub fn Game.typ(g: Game, x: i64, y: i64) -> i64 { if x < 0 || x >= COLNO || y < 0 || y >= ROWNO || g.lvl.tiles.len() == 0 { 0 } else { g.lvl.tiles[tix(x, y)].typ.to_i64() } }
+pub fn Game.set_typ(mut g: Game, x: i64, y: i64, t: i64) {
+    if x < 0 || x >= COLNO || y < 0 || y >= ROWNO { return }
+    g.lvl.tiles[tix(x, y)].typ = t.to_u8()
+    g.vision_stale = true
+}
+pub fn Game.flags(g: Game, x: i64, y: i64) -> i64 { if !isok(x, y) { 0 } else { g.lvl.tiles[tix(x, y)].flags.to_i64() } }
+pub fn Game.set_flags(mut g: Game, x: i64, y: i64, f: i64) { if isok(x, y) { g.lvl.tiles[tix(x, y)].flags = f.to_u8(); g.vision_stale = true } }
+pub fn Game.set_lit(mut g: Game, x: i64, y: i64, on: bool) { if isok(x, y) { g.lvl.tiles[tix(x, y)].lit = on; g.vision_stale = true } }
+pub fn Game.lit(g: Game, x: i64, y: i64) -> bool { isok(x, y) && g.lvl.tiles[tix(x, y)].lit }
+pub fn is_wall(t: i64) -> bool { t > k.STONE && t <= k.DBWALL }
+pub fn is_stwall(t: i64) -> bool { t <= k.DBWALL }
+pub fn is_rock(t: i64) -> bool { t < k.POOL }
+pub fn is_room(t: i64) -> bool { t >= k.ROOM }
+pub fn is_furniture(t: i64) -> bool { t >= k.STAIRS && t <= k.ALTAR }
+pub fn space_pos(t: i64) -> bool { t > k.DOOR }
+pub fn accessible(t: i64) -> bool { t >= k.DOOR }
+pub fn pool_typ(t: i64) -> bool { t >= k.POOL && t <= k.DRAWBRIDGE_UP }
+pub fn lava_typ(t: i64) -> bool { t == k.LAVAPOOL || t == k.LAVAWALL }
+pub fn Game.is_pool(g: Game, x: i64, y: i64) -> bool {
+    let t = g.typ(x, y)
+    if t == k.POOL || t == k.MOAT || t == k.WATER { return true }
+    t == k.DRAWBRIDGE_UP && g.flags(x, y) & k.DB_UNDER == k.DB_MOAT
+}
+pub fn Game.is_lava(g: Game, x: i64, y: i64) -> bool {
+    let t = g.typ(x, y)
+    lava_typ(t) || t == k.DRAWBRIDGE_UP && g.flags(x, y) & k.DB_UNDER == k.DB_LAVA
+}
+pub fn Game.is_ice(g: Game, x: i64, y: i64) -> bool { let t = g.typ(x, y); t == k.ICE || t == k.DRAWBRIDGE_UP && g.flags(x, y) & k.DB_UNDER == k.DB_ICE }
+pub fn Game.is_liquid(g: Game, x: i64, y: i64) -> bool { g.is_pool(x, y) || g.is_lava(x, y) }
+pub fn Game.is_door(g: Game, x: i64, y: i64) -> bool { g.typ(x, y) == k.DOOR }
+pub fn Game.door_shut(g: Game, x: i64, y: i64) -> bool { g.typ(x, y) == k.DOOR && has(g.flags(x, y), k.D_CLOSED | k.D_LOCKED) }
+pub fn Game.door_open(g: Game, x: i64, y: i64) -> bool { g.typ(x, y) == k.DOOR && has(g.flags(x, y), k.D_ISOPEN) }
+/// A doorway that forbids diagonal steps.
+pub fn Game.door_diag(g: Game, x: i64, y: i64) -> bool { g.typ(x, y) == k.DOOR && has(g.flags(x, y), k.D_ISOPEN | k.D_CLOSED | k.D_LOCKED) }
+pub fn Game.wall_like(g: Game, x: i64, y: i64) -> bool { let t = g.typ(x, y); is_wall(t) || t == k.SDOOR || t == k.SCORR }
+pub fn Game.may_dig(g: Game, x: i64, y: i64) -> bool { isok(x, y) && !g.lvl.tiles[tix(x, y)].nodig }
+pub fn Game.may_pass(g: Game, x: i64, y: i64) -> bool { isok(x, y) && x < COLNO - 1 && y > 0 && y < ROWNO - 1 && !(g.lvl.tiles[tix(x, y)].nopass && is_stwall(g.typ(x, y))) }
+pub fn Game.making(g: Game) -> bool { g.bld.on }
+
+pub fn Game.trap_at(g: Game, x: i64, y: i64) -> Option<u64> { for i in 0..g.lvl.traps.len() { if g.lvl.traps[i].x == x && g.lvl.traps[i].y == y { return .Some(i) } }; .None }
+pub fn Game.trap_kind(g: Game, x: i64, y: i64) -> i64 { if g.trap_at(x, y) is .Some(i) { g.lvl.traps[i].kind } else { 0 } }
+pub fn is_pit(t: i64) -> bool { t == k.PIT || t == k.SPIKED_PIT }
+pub fn is_hole(t: i64) -> bool { t == k.HOLE || t == k.TRAPDOOR }
+pub fn Game.del_trap(mut g: Game, x: i64, y: i64) { let v: Vec<Trap> = []; for t in g.lvl.traps { if t.x != x || t.y != y { v.push(t) } }; g.lvl.traps = v }
+pub fn Game.engr_at(g: Game, x: i64, y: i64) -> Option<u64> { for i in 0..g.lvl.engr.len() { if g.lvl.engr[i].x == x && g.lvl.engr[i].y == y { return .Some(i) } }; .None }
+pub fn Game.del_engr(mut g: Game, x: i64, y: i64) { let v: Vec<Engraving> = []; for e in g.lvl.engr { if e.x != x || e.y != y { v.push(e.clone()) } }; g.lvl.engr = v }
+pub fn Game.engrave_at(mut g: Game, x: i64, y: i64, kind: i64, text: str) { g.del_engr(x, y); g.lvl.engr.push(Engraving { x, y, kind, text: text.clone(), at: g.moves }) }
+/// Rubs out some of an engraving in dust.
+pub fn Game.wipe_engr(mut g: Game, x: i64, y: i64, n: i64) {
+    let Some(i) = g.engr_at(x, y) else { return }
+    let kd = g.lvl.engr[i].kind
+    if kd == E_BURN && !g.is_ice(x, y) || kd == E_HEAD { return }
+    if kd != E_DUST && kd != E_BLOOD && !g.one(2) { return }
+    let s = smudge(mut g, g.lvl.engr[i].text.clone(), n)
+    if s.trim().len() == 0 { g.del_engr(x, y) } else { g.lvl.engr[i].text = s }
+}
+pub fn smudge(mut g: Game, s: str, n: i64) -> str {
+    let b: Vec<u8> = std.bytes.of_str(s)
+    if b.len() == 0 { return "" }
+    for _ in 0..n {
+        let i = g.rn2(b.len().to_i64()).to_u64()
+        if b[i] == ' ' || b[i] >= 128 { continue }
+        b[i] = match b[i] { 'A' => '^', 'B' => '|', 'C' => '(', 'D' => '|', 'E' => 'F', 'G' => 'C', 'H' => '|', 'I' => '|', 'K' => '|', 'L' => '|', 'O' => 'C', 'Q' => 'C', 'R' => 'P', 'T' => '|', 'U' => 'J', 'W' => 'V', 'l' => '|', 'b' => '|', 'd' => 'c', 'e' => 'c', 'g' => 'c', 'h' => 'n', 'k' => '|', 'm' => 'r', 'n' => 'r', 'o' => 'c', 'q' => 'c', 'w' => 'v', 'y' => 'v', _ => if g.one(2) { '?' } else { ' ' } }
+    }
+    std.text.from_utf8_lossy(b)
+}
+pub fn Game.stair_at(g: Game, x: i64, y: i64) -> Option<Stair> { for s in g.lvl.stairs { if s.x == x && s.y == y { return .Some(s) } }; .None }
+pub fn Game.stair_dir(g: Game, up: bool) -> Option<Stair> { for s in g.lvl.stairs { if s.up == up && s.to.dnum == g.lvl.id.dnum { return .Some(s) } }; .None }
+
+/// Occupied by a trap, furniture or liquid.
+pub fn Game.occupied(g: Game, x: i64, y: i64) -> bool { g.trap_at(x, y) is .Some(_) || is_furniture(g.typ(x, y)) || g.is_liquid(x, y) || g.lvl.inv_pos.x == x && g.lvl.inv_pos.y == y && x > 0 }
+
+// ---- rooms ------------------------------------------------------------------------------
+
+pub fn Game.room_of(g: Game, x: i64, y: i64) -> i64 { if !isok(x, y) { 0 } else { g.lvl.tiles[tix(x, y)].room.to_i64() } }
+/// Index of the room a square belongs to, or -1. Edges count.
+pub fn Game.room_at(g: Game, x: i64, y: i64) -> i64 { let r = g.room_of(x, y); if r >= ROOMOFF && r - ROOMOFF < g.lvl.rooms.len().to_i64() { r - ROOMOFF } else { - 1 } }
+/// Index of the room whose floor this is, or -1.
+pub fn Game.inside(g: Game, x: i64, y: i64) -> i64 { let r = g.room_at(x, y); if r >= 0 && !g.lvl.tiles[tix(x, y)].edge { r } else { - 1 } }
+pub fn Game.room_doors(g: Game, r: i64) -> Vec<Pos> { let v: Vec<Pos> = []; for d in g.lvl.doors { if d.room == r { v.push(Pos { x: d.x, y: d.y }) } }; v }
+pub fn Game.tops(g: Game) -> i64 { let n: i64 = 0; for r in g.lvl.rooms { if r.parent < 0 { n += 1 } }; n }
+pub fn Game.room_stairs(g: Game, r: i64, up: bool) -> bool { for s in g.lvl.stairs { if s.up == up && g.in_room(r, s.x, s.y) { return true } }; false }
+pub fn Game.in_room(g: Game, r: i64, x: i64, y: i64) -> bool {
+    let i = r.to_u64()
+    if g.lvl.rooms[i].irregular { return isok(x, y) && !g.lvl.tiles[tix(x, y)].edge && g.room_of(x, y) == r + ROOMOFF }
+    x >= g.lvl.rooms[i].lx - 1 && x <= g.lvl.rooms[i].hx + 1 && y >= g.lvl.rooms[i].ly - 1 && y <= g.lvl.rooms[i].hy + 1
+}
+pub fn Game.somex(mut g: Game, r: i64) -> i64 { let (a, b) = (g.lvl.rooms[r.to_u64()].lx, g.lvl.rooms[r.to_u64()].hx); g.rn1(b - a + 1, a) }
+pub fn Game.somey(mut g: Game, r: i64) -> i64 { let (a, b) = (g.lvl.rooms[r.to_u64()].ly, g.lvl.rooms[r.to_u64()].hy); g.rn1(b - a + 1, a) }
+pub fn Game.somexy(mut g: Game, r: i64) -> Option<Pos> {
+    let i = r.to_u64()
+    if g.lvl.rooms[i].irregular {
+        for _ in 0..100 { let (x, y) = (g.somex(r), g.somey(r)); if !g.lvl.tiles[tix(x, y)].edge && g.room_of(x, y) == r + ROOMOFF { return .Some(Pos { x, y }) } }
+        for x in g.lvl.rooms[i].lx..g.lvl.rooms[i].hx + 1 { for y in g.lvl.rooms[i].ly..g.lvl.rooms[i].hy + 1 { if !g.lvl.tiles[tix(x, y)].edge && g.room_of(x, y) == r + ROOMOFF { return .Some(Pos { x, y }) } } }
+        return .None
+    }
+    for _ in 0..100 {
+        let (x, y) = (g.somex(r), g.somey(r))
+        if is_wall(g.typ(x, y)) { continue }
+        let bad = false
+        for j in 0..g.lvl.rooms.len() { if g.lvl.rooms[j].parent == r && g.in_room(j.to_i64(), x, y) { bad = true } }
+        if !bad { return .Some(Pos { x, y }) }
+    }
+    .None
+}
+pub fn Game.somexyspace(mut g: Game, r: i64) -> Option<Pos> {
+    for _ in 0..100 {
+        if g.somexy(r) is .Some(p) { let t = g.typ(p.x, p.y); if isok(p.x, p.y) && !g.occupied(p.x, p.y) && (t == k.ROOM || t == k.CORR || t == k.ICE) { return .Some(p) } }
+    }
+    .None
+}
+pub fn Game.litstate(mut g: Game, l: i64) -> bool { if l < 0 { g.rnd(1 + g.depth().abs()) < 11 && g.rn2(77) != 0 } else { l > 0 } }
+
+pub fn Game.topologize(mut g: Game, r: i64) {
+    let q = g.lvl.rooms[r.to_u64()]
+    let no = (r + ROOMOFF).to_u8()
+    if q.irregular || g.room_of(q.lx, q.ly) == r + ROOMOFF { return }
+    for x in q.lx - 1..q.hx + 2 {
+        for y in q.ly - 1..q.hy + 2 {
+            if x < 0 || y < 0 || x >= COLNO || y >= ROWNO { continue }
+            let i = tix(x, y)
+            if x >= q.lx && x <= q.hx && y >= q.ly && y <= q.hy { g.lvl.tiles[i].room = no; g.lvl.tiles[i].edge = false }
+            else { g.lvl.tiles[i].edge = true; g.lvl.tiles[i].room = if g.lvl.tiles[i].room != 0 && g.lvl.tiles[i].room != no { SHARED } else { no } }
+        }
+    }
+}
+/// Adds a room. A `special` one is already drawn on the map.
+pub fn Game.add_room(mut g: Game, lx0: i64, ly0: i64, hx0: i64, hy0: i64, lit: bool, rtype: i64, special: bool, parent: i64) -> i64 {
+    let (lx, ly, hx, hy) = (max(lx0, 1), max(ly0, 1), min(hx0, COLNO - 2), min(hy0, ROWNO - 2))
+    let r = g.lvl.rooms.len().to_i64()
+    g.lvl.rooms.push(Room { lx, ly, hx, hy, rtype, orig: rtype, lit, parent })
+    g.bld.smeq.push(r)
+    if lit { for x in lx - 1..hx + 2 { for y in ly - 1..hy + 2 { g.lvl.tiles[tix(x, y)].lit = true } } }
+    if !special {
+        for x in lx - 1..hx + 2 {
+            for y in ly - 1..hy + 2 {
+                let i = tix(x, y)
+                let edgey = y < ly || y > hy
+                g.lvl.tiles[i].typ = (if edgey { k.HWALL } else if x < lx || x > hx { k.VWALL } else { k.ROOM }).to_u8()
+                g.lvl.tiles[i].horiz = edgey
+            }
+        }
+        if parent < 0 { g.set_typ(lx - 1, ly - 1, k.TLCORNER); g.set_typ(hx + 1, ly - 1, k.TRCORNER); g.set_typ(lx - 1, hy + 1, k.BLCORNER); g.set_typ(hx + 1, hy + 1, k.BRCORNER) }
+        else { g.wallify(lx - 1, ly - 1, hx + 1, hy + 1) }
+    }
+    r
+}
+
+// ---- free rectangles --------------------------------------------------------------------
+
+const XLIM: i64 = 4
+const YLIM: i64 = 3
+fn holds(a: Rect, b: Rect) -> bool { b.lx >= a.lx && b.ly >= a.ly && b.hx <= a.hx && b.hy <= a.hy }
+fn Game.get_rect(g: Game, r: Rect) -> Option<u64> { for i in 0..g.bld.rects.len() { if holds(g.bld.rects[i], r) { return .Some(i) } }; .None }
+fn Game.add_rect(mut g: Game, r: Rect) { if g.bld.rects.len() < 50 && g.get_rect(r) is .None { g.bld.rects.push(r) } }
+fn Game.split_rects(mut g: Game, at_: u64, b: Rect) {
+    let o = g.bld.rects[at_]
+    let last = g.bld.rects.len() - 1
+    g.bld.rects[at_] = g.bld.rects[last]
+    g.bld.rects.truncate(last)
+    let i = g.bld.rects.len()
+    while i > 0 {
+        i -= 1
+        if i >= g.bld.rects.len() { continue }
+        let q = g.bld.rects[i]
+        let c = Rect { lx: max(q.lx, b.lx), ly: max(q.ly, b.ly), hx: min(q.hx, b.hx), hy: min(q.hy, b.hy) }
+        if c.lx <= c.hx && c.ly <= c.hy { g.split_rects(i, c) }
+    }
+    if b.ly - o.ly - 1 > (if o.hy < ROWNO - 1 { 2 * YLIM } else { YLIM + 1 }) + 4 { g.add_rect(Rect { lx: o.lx, ly: o.ly, hx: o.hx, hy: b.ly - 2 }) }
+    if b.lx - o.lx - 1 > (if o.hx < COLNO - 1 { 2 * XLIM } else { XLIM + 1 }) + 4 { g.add_rect(Rect { lx: o.lx, ly: o.ly, hx: b.lx - 2, hy: o.hy }) }
+    if o.hy - b.hy - 1 > (if o.ly > 0 { 2 * YLIM } else { YLIM + 1 }) + 4 { g.add_rect(Rect { lx: o.lx, ly: b.hy + 2, hx: o.hx, hy: o.hy }) }
+    if o.hx - b.hx - 1 > (if o.lx > 0 { 2 * XLIM } else { XLIM + 1 }) + 4 { g.add_rect(Rect { lx: b.hx + 2, ly: o.ly, hx: o.hx, hy: o.hy }) }
+}
+/// Shrinks a proposed room to fit what is already there. Returns (x, width, y, height).
+fn Game.check_room(mut g: Game, x0: i64, w0: i64, y0: i64, h0: i64, vault: bool) -> Option<(i64, i64, i64, i64)> {
+    let (lx, ly) = (max(x0, 3), max(y0, 2))
+    let (hx, hy) = (min(x0 + w0, COLNO - 3), min(y0 + h0, ROWNO - 3))
+    let xl = XLIM + (if vault { 1 } else { 0 })
+    let yl = YLIM + (if vault { 1 } else { 0 })
+    for _ in 0..200 {
+        if hx <= lx || hy <= ly { return .None }
+        let hit: Option<Pos> = .None
+        for x in max(lx - xl, 1)..min(hx + xl, COLNO - 1) + 1 {
+            for y in max(ly - yl, 0)..min(hy + yl, ROWNO - 1) + 1 { if g.typ(x, y) != k.STONE { hit = .Some(Pos { x, y }); break } }
+            if hit is .Some(_) { break }
+        }
+        let Some(p) = hit else { return .Some((lx, hx - lx, ly, hy - ly)) }
+        if g.one(3) || g.bld.themed { return .None }
+        if p.x < lx { lx = p.x + xl + 1 } else { hx = p.x - xl - 1 }
+        if p.y < ly { ly = p.y + yl + 1 } else { hy = p.y - yl - 1 }
+    }
+    .None
+}
+/// Makes a room; anything given as -1 is random. Returns its index.
+pub fn Game.create_room(mut g: Game, x: i64, y: i64, w: i64, h: i64, xal: i64, yal: i64, rtype: i64, rlit: i64) -> Option<i64> {
+    let vault = rtype == k.VAULT
+    let lit = g.litstate(rlit)
+    let (xl, yl) = if vault { (XLIM + 1, YLIM + 1) } else { (XLIM, YLIM) }
+    for _ in 0..101 {
+        if x < 0 && y < 0 && w < 0 && xal < 0 && yal < 0 || vault {
+            if g.bld.rects.len() == 0 { return .None }
+            let ri = g.rn2(g.bld.rects.len().to_i64()).to_u64()
+            let q = g.bld.rects[ri]
+            let (dx, dy): (i64, i64) = (1, 1)
+            if !vault { dx = 2 + g.rn2(if q.hx - q.lx > 28 { 12 } else { 8 }); dy = 2 + g.rn2(4); if dx * dy > 50 { dy = 50 / dx } }
+            let xb = if q.lx > 0 && q.hx < COLNO - 1 { 2 * xl } else { xl + 1 }
+            let yb = if q.ly > 0 && q.hy < ROWNO - 1 { 2 * yl } else { yl + 1 }
+            if q.hx - q.lx < dx + 3 + xb || q.hy - q.ly < dy + 3 + yb { continue }
+            let xa = q.lx + (if q.lx > 0 { xl } else { 3 }) + g.rn2(q.hx - (if q.lx > 0 { q.lx } else { 3 }) - dx - xb + 1)
+            let ya = q.ly + (if q.ly > 0 { yl } else { 2 }) + g.rn2(q.hy - (if q.ly > 0 { q.ly } else { 2 }) - dy - yb + 1)
+            let nr = g.lvl.rooms.len().to_i64()
+            if q.ly == 0 && q.hy >= ROWNO - 1 && (nr == 0 || g.one(nr)) && ya + dy > ROWNO / 2 { ya = g.rn1(3, 2); if nr < 4 && dy > 1 { dy -= 1 } }
+            let Some((a, ww, b, hh)) = g.check_room(xa, dx, ya, dy, vault) else { continue }
+            g.split_rects(ri, Rect { lx: a - 1, ly: b - 1, hx: a + ww + 1, hy: b + hh + 1 })
+            if vault { g.bld.vault = Pos { x: a, y: b }; return .Some(- 1) }
+            return .Some(g.add_room(a, b, a + ww, b + hh, lit, rtype, false, - 1))
+        }
+        let (xt, yt, ww, hh, xa, ya, rp) = (x, y, w, h, xal, yal, 0i64)
+        if xt < 0 && yt < 0 { xt = g.rnd(5); yt = g.rnd(5); rp = 1 }
+        if ww < 0 || hh < 0 { ww = g.rn1(15, 3); hh = g.rn1(8, 2) }
+        if xa == - 1 { xa = g.rnd(3) }
+        if ya == - 1 { ya = g.rnd(3) }
+        let a = (xt - 1) * COLNO / 5 + 1
+        let b = (yt - 1) * ROWNO / 5 + 1
+        if xa == 3 { a += (COLNO / 5 - ww) } else if xa == 2 { a += (COLNO / 5 - ww) / 2 }
+        if ya == 3 { b += (ROWNO / 5 - hh) } else if ya == 2 { b += (ROWNO / 5 - hh) / 2 }
+        if a + ww - 1 > COLNO - 2 { a = COLNO - ww - 3 }
+        a = max(a, 2)
+        if b + hh - 1 > ROWNO - 2 { b = ROWNO - hh - 3 }
+        b = max(b, 2)
+        let Some(ri) = g.get_rect(Rect { lx: a - 1, ly: b - 1, hx: a + ww + rp, hy: b + hh + rp }) else { continue }
+        let Some((a2, w2, b2, h2)) = g.check_room(a, ww, b, hh, false) else { continue }
+        // Keep the size that was asked for: the script counts on it.
+        if w2 != ww && w >= 0 || h2 != hh && h >= 0 { continue }
+        g.split_rects(ri, Rect { lx: a2 - 1, ly: b2 - 1, hx: a2 + ww + rp, hy: b2 + hh + rp })
+        return .Some(g.add_room(a2, b2, a2 + ww - 1, b2 + hh - 1, lit, rtype, false, - 1))
+    }
+    .None
+}
+pub fn Game.create_subroom(mut g: Game, p: i64, x0: i64, y0: i64, w0: i64, h0: i64, rtype: i64, rlit: i64) -> Option<i64> {
+    let q = g.lvl.rooms[p.to_u64()]
+    let (width, height) = (q.hx - q.lx + 1, q.hy - q.ly + 1)
+    if width < 4 || height < 4 { return .None }
+    let w = if w0 == - 1 { g.rnd(width - 3) } else { w0 }
+    let h = if h0 == - 1 { g.rnd(height - 3) } else { h0 }
+    let x = if x0 == - 1 { g.rnd(width - w) } else { x0 }
+    let y = if y0 == - 1 { g.rnd(height - h) } else { y0 }
+    if x == 1 { x = 0 }
+    if y == 1 { y = 0 }
+    if x + w + 1 == width { x += 1 }
+    if y + h + 1 == height { y += 1 }
+    let lit = g.litstate(rlit)
+    .Some(g.add_room(q.lx + x, q.ly + y, q.lx + x + w - 1, q.ly + y + h - 1, lit, rtype, false, p))
+}
+/// Puts rooms in left to right order, which is the order corridors join them.
+fn Game.sort_rooms(mut g: Game) {
+    let n = g.lvl.rooms.len()
+    let order: Vec<u64> = []
+    for sub in [false, true] {
+        let from = order.len()
+        for i in 0..n { if (g.lvl.rooms[i].parent >= 0) == sub { order.push(i) } }
+        if !sub { for a in from + 1..order.len() { let j = a; while j > from && g.lvl.rooms[order[j - 1]].lx > g.lvl.rooms[order[j]].lx { let t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; j -= 1 } } }
+    }
+    let to: Vec<i64> = Vec.filled<i64>(n, 0)
+    let rooms: Vec<Room> = []
+    let smeq: Vec<i64> = []
+    for j in 0..n { to[order[j]] = j.to_i64(); rooms.push(g.lvl.rooms[order[j]]); smeq.push(j.to_i64()) }
+    for i in 0..n { if rooms[i].parent >= 0 { rooms[i].parent = to[rooms[i].parent.to_u64()] } }
+    g.lvl.rooms = rooms
+    g.bld.smeq = smeq
+    for i in 0..g.lvl.tiles.len() { let r = g.lvl.tiles[i].room.to_i64(); if r >= ROOMOFF && r - ROOMOFF < n.to_i64() { g.lvl.tiles[i].room = (to[(r - ROOMOFF).to_u64()] + ROOMOFF).to_u8() } }
+    for i in 0..g.lvl.doors.len() { let r = g.lvl.doors[i].room; if r >= 0 { g.lvl.doors[i].room = to[r.to_u64()] } }
+}
+
+// ---- doors and corridors ----------------------------------------------------------------
+
+fn Game.by_door(g: Game, x: i64, y: i64) -> bool { for i in [0i64, 2, 4, 6] { let t = g.typ(x + dx(i), y + dy(i)); if t == k.DOOR || t == k.SDOOR { return true } }; false }
+pub fn Game.okdoor(g: Game, x: i64, y: i64) -> bool {
+    let t = g.typ(x, y)
+    if t != k.HWALL && t != k.VWALL || g.by_door(x, y) { return false }
+    for i in [0i64, 2, 4, 6] { if isok(x + dx(i), y + dy(i)) && !is_rock(g.typ(x + dx(i), y + dy(i))) { return true } }
+    false
+}
+pub fn Game.add_door(mut g: Game, x: i64, y: i64, r: i64) {
+    for d in g.lvl.doors { if d.x == x && d.y == y && d.room == r { return } }
+    g.lvl.doors.push(RDoor { x, y, room: r })
+    g.lvl.rooms[r.to_u64()].doors += 1
+}
+fn Game.good_doorpos(g: Game, x: i64, y: i64, r: i64, ddx: i64, ddy: i64) -> bool {
+    if !isok(x, y) || !g.okdoor(x, y) && !(g.typ(x, y) == k.DOOR || g.typ(x, y) == k.SDOOR) { return false }
+    let t = g.typ(x + ddx, y + ddy)
+    if is_rock(t) { return false }
+    let o = g.room_of(x + ddx, y + ddy)
+    o == r + ROOMOFF || !g.lvl.rooms[r.to_u64()].irregular || o == 0
+}
+/// A place for a door in one wall of a room: 0 north, 1 south, 2 west, 3 east.
+fn Game.finddpos(mut g: Game, dir: i64, r: i64) -> Option<Pos> {
+    let q = g.lvl.rooms[r.to_u64()]
+    let (x1, x2, y1, y2, ix, iy): (i64, i64, i64, i64, i64, i64) = match dir { 0 => (q.lx, q.hx, q.ly - 1, q.ly - 1, 0, 1), 1 => (q.lx, q.hx, q.hy + 1, q.hy + 1, 0, - 1), 2 => (q.lx - 1, q.lx - 1, q.ly, q.hy, 1, 0), _ => (q.hx + 1, q.hx + 1, q.ly, q.hy, - 1, 0) }
+    for t in 0..20 + (x2 - x1 + 1) * (y2 - y1 + 1) {
+        let (x, y) = if t < 20 { (g.rn1(x2 - x1 + 1, x1), g.rn1(y2 - y1 + 1, y1)) } else { (x1 + (t - 20) % (x2 - x1 + 1), y1 + (t - 20) / (x2 - x1 + 1)) }
+        if g.good_doorpos(x, y, r, ix, iy) { return .Some(Pos { x, y }) }
+        if q.irregular {
+            while isok(x, y) && (g.typ(x, y) == k.STONE || g.typ(x, y) == k.CORR) {
+                x += ix; y += iy
+                if g.good_doorpos(x, y, r, ix, iy) { return .Some(Pos { x, y }) }
+                if x < q.lx || x > q.hx || y < q.ly || y > q.hy { break }
+            }
+        }
+    }
+    .None
+}
+fn Game.maybe_sdoor(mut g: Game, chance: i64) -> bool { g.depth() > 2 && g.one(max(2, chance)) }
+pub fn Game.dosdoor(mut g: Game, x: i64, y: i64, r: i64, t0: i64) {
+    let shop = r >= 0 && g.lvl.rooms[r.to_u64()].rtype >= k.SHOPBASE
+    let t = if is_wall(g.typ(x, y)) { t0 } else { k.DOOR }
+    g.set_typ(x, y, t)
+    let f: i64 = if t == k.DOOR {
+        if g.one(3) { let m = if g.one(5) { k.D_ISOPEN } else if g.one(6) { k.D_LOCKED } else { k.D_CLOSED }; if m != k.D_ISOPEN && !shop && g.difficulty() >= 5 && g.one(25) { m | k.D_TRAPPED } else { m } }
+        else if shop { k.D_ISOPEN } else { k.D_NODOOR }
+    } else { let m = if shop || g.one(5) { k.D_LOCKED } else { k.D_CLOSED }; if !shop && g.difficulty() >= 4 && g.one(20) { m | k.D_TRAPPED } else { m } }
+    if g.is_level("rogue") { f = k.D_NODOOR }
+    if t == k.DOOR && has(f, k.D_TRAPPED) && g.difficulty() >= 9 && g.one(5) { f = k.D_NODOOR; let m = g.mkclass(k.S_MIMIC, 0); if m >= 0 { let _ = g.makemon(m, x, y, 0) } }
+    g.set_flags(x, y, f)
+    if r >= 0 { g.add_door(x, y, r) }
+}
+pub fn Game.dodoor(mut g: Game, x: i64, y: i64, r: i64) { let t = if g.maybe_sdoor(8) { k.SDOOR } else { k.DOOR }; g.dosdoor(x, y, r, t) }
+
+/// Digs from one point to another. Returns whether it got there and how many squares it dug.
+pub fn Game.dig_corridor(mut g: Game, a: Pos, b: Pos, blind_ok: bool, ft: i64, bt: i64) -> (bool, i64) {
+    let (x, y, dug): (i64, i64, i64) = (a.x, a.y, 0)
+    if x <= 0 || y <= 0 || b.x <= 0 || b.y <= 0 || x > COLNO - 1 || b.x > COLNO - 1 || y > ROWNO - 1 || b.y > ROWNO - 1 { return (false, 0) }
+    let (ddx, ddy): (i64, i64) = if b.x > x { (1, 0) } else if b.y > y { (0, 1) } else if b.x < x { (- 1, 0) } else { (0, - 1) }
+    x -= ddx
+    y -= ddy
+    let n: i64 = 0
+    while x != b.x || y != b.y {
+        n += 1
+        if n > 500 || blind_ok && g.one(35) { return (false, dug) }
+        x += ddx
+        y += ddy
+        if x >= COLNO - 1 || x <= 0 || y <= 0 || y >= ROWNO - 1 { return (false, dug) }
+        let t = g.typ(x, y)
+        if t == bt {
+            dug += 1
+            if ft == k.CORR && g.maybe_sdoor(100) { g.set_typ(x, y, k.SCORR) } else { g.set_typ(x, y, ft); if blind_ok && g.one(50) { let _ = g.mksobj_at(k.BOULDER, x, y) } }
+        } else if t != ft && t != k.SCORR { return (false, dug) }
+        let dix = (x - b.x).abs()
+        let diy = (y - b.y).abs()
+        if dix > diy && diy != 0 && g.one(dix - diy + 1) { dix = 0 } else if diy > dix && dix != 0 && g.one(diy - dix + 1) { diy = 0 }
+        if ddy != 0 && dix > diy { let e: i64 = if x > b.x { - 1 } else { 1 }; let u = g.typ(x + e, y); if u == bt || u == ft || u == k.SCORR { ddx = e; ddy = 0; continue } }
+        else if ddx != 0 && diy > dix { let e: i64 = if y > b.y { - 1 } else { 1 }; let u = g.typ(x, y + e); if u == bt || u == ft || u == k.SCORR { ddy = e; ddx = 0; continue } }
+        let u = g.typ(x + ddx, y + ddy)
+        if u == bt || u == ft || u == k.SCORR { continue }
+        if ddx != 0 { ddx = 0; ddy = if b.y < y { - 1 } else { 1 } } else { ddy = 0; ddx = if b.x < x { - 1 } else { 1 } }
+        u = g.typ(x + ddx, y + ddy)
+        if u == bt || u == ft || u == k.SCORR { continue }
+        ddx = - ddx
+        ddy = - ddy
+    }
+    (true, dug)
+}
+fn Game.join(mut g: Game, a: i64, b: i64, extra: bool) {
+    let (c, t) = (g.lvl.rooms[a.to_u64()], g.lvl.rooms[b.to_u64()])
+    if !c.joined || !t.joined { return }
+    let (d1, d2, ddx, ddy): (i64, i64, i64, i64) = if t.lx > c.hx { (3, 2, 1, 0) } else if t.hy < c.ly { (0, 1, 0, - 1) } else if t.hx < c.lx { (2, 3, - 1, 0) } else { (1, 0, 0, 1) }
+    let Some(p) = g.finddpos(d1, a) else { return }
+    let Some(q) = g.finddpos(d2, b) else { return }
+    if extra && g.typ(p.x + ddx, p.y + ddy) != k.STONE { return }
+    let (ok, dug) = g.dig_corridor(Pos { x: p.x + ddx, y: p.y + ddy }, Pos { x: q.x - ddx, y: q.y - ddy }, extra, if g.lvl.arboreal { k.ROOM } else { k.CORR }, k.STONE)
+    if dug > 0 && (g.okdoor(p.x, p.y) || !extra) { g.dodoor(p.x, p.y, a) }
+    if !ok { return }
+    if g.okdoor(q.x, q.y) || !extra { g.dodoor(q.x, q.y, b) }
+    let (sa, sb) = (g.bld.smeq[a.to_u64()], g.bld.smeq[b.to_u64()])
+    if sa < sb { g.bld.smeq[b.to_u64()] = sa } else { g.bld.smeq[a.to_u64()] = sb }
+}
+pub fn Game.makecorridors(mut g: Game) {
+    let n = g.tops()
+    for a in 0..n - 1 { g.join(a, a + 1, false); if g.one(50) { break } }
+    for a in 0..n - 2 { if g.bld.smeq[a.to_u64()] != g.bld.smeq[(a + 2).to_u64()] { g.join(a, a + 2, false) } }
+    for a in 0..n {
+        let any = false
+        for b in 0..n { if g.bld.smeq[a.to_u64()] != g.bld.smeq[b.to_u64()] { g.join(a, b, false); any = true } }
+        if !any { break }
+    }
+    if n > 2 { for _ in 0..g.rn2(n) + 4 { let a = g.rn2(n); let b = g.rn2(n - 2); if b >= a { b += 2 }; g.join(a, b, true) } }
+}
+fn Game.makeniche(mut g: Game, trap: i64) {
+    for _ in 0..8 {
+        let r = g.rn2(g.tops())
+        let q = g.lvl.rooms[r.to_u64()]
+        if q.rtype != k.OROOM || q.doors == 1 && g.rn2(5) != 0 { continue }
+        let (dir, d): (i64, i64) = if g.one(2) { (1, 1) } else { (0, - 1) }
+        let Some(p) = g.finddpos(dir, r) else { continue }
+        let (x, y) = (p.x, p.y)
+        if !isok(x, y + d) || g.typ(x, y + d) != k.STONE || !isok(x, y - d) || g.is_liquid(x, y - d) || is_furniture(g.typ(x, y - d)) { continue }
+        if trap > 0 || g.one(4) {
+            g.set_typ(x, y + d, k.SCORR)
+            if trap > 0 {
+                let t = if is_hole(trap) && !g.can_fall() { k.ROCKTRAP } else { trap }
+                g.maketrap(x, y + d, t)
+                if t == k.TRAPDOOR { g.engrave_at(x, y - d, E_DUST, "Vlad was here"); g.wipe_engr(x, y - d, 5) }
+                else if t == k.TELEP_TRAP { g.engrave_at(x, y - d, E_DUST, "ad aerarium"); g.wipe_engr(x, y - d, 5) }
+            }
+            g.dosdoor(x, y, r, k.SDOOR)
+        } else {
+            g.set_typ(x, y + d, k.CORR)
+            if g.rn2(7) != 0 { let t = if g.rn2(5) != 0 { k.SDOOR } else { k.DOOR }; g.dosdoor(x, y, r, t) }
+            else {
+                if g.one(5) && is_wall(g.typ(x, y)) { g.set_typ(x, y, k.IRONBARS); if g.rn2(3) != 0 { let m = g.mkclass(k.S_HUMAN, 0); let _ = g.mkcorpse(k.CORPSE, m, x, y + d) } }
+                if !g.lvl.noteleport { let _ = g.mksobj_at(k.SCR_TELEPORTATION, x, y + d) }
+                if g.one(3) { g.mkobj_at(0, x, y + d) }
+            }
+        }
+        return
+    }
+}
+fn Game.make_niches(mut g: Game) {
+    let d = g.depth()
+    let lt = !g.lvl.noteleport && d > 15
+    let vamp = d > 5 && d < 25
+    for _ in 0..g.rnd(g.tops() / 2 + 1) {
+        if lt && g.one(6) { lt = false; g.makeniche(k.LEVEL_TELEP) } else if vamp && g.one(6) { vamp = false; g.makeniche(k.TRAPDOOR) } else { g.makeniche(0) }
+    }
+}
+
+// ---- walls ------------------------------------------------------------------------------
+
+fn Game.wallish(g: Game, x: i64, y: i64) -> bool { let t = g.typ(x, y); isok(x, y) && (is_wall(t) || t == k.DOOR || t == k.LAVAWALL || t == k.WATER || t == k.SDOOR || t == k.IRONBARS) }
+fn Game.wall_or_stone(g: Game, x: i64, y: i64) -> bool { !isok(x, y) || g.typ(x, y) == k.STONE || g.wallish(x, y) }
+/// Turns buried walls to rock and gives the rest the right corners and joins.
+pub fn Game.wallify(mut g: Game, x1: i64, y1: i64, x2: i64, y2: i64) {
+    let kill: Vec<Pos> = []
+    for x in max(x1, 1)..x2 + 1 { for y in y1..y2 + 1 {
+        let t = g.typ(x, y)
+        if is_wall(t) && t != k.DBWALL {
+            let solid = true
+            for i in 0..8i64 { if isok(x + dx(i), y + dy(i)) && !is_stwall(g.typ(x + dx(i), y + dy(i))) { solid = false } }
+            if solid { kill.push(Pos { x, y }) }
+        }
+    } }
+    for p in kill { g.set_typ(p.x, p.y, k.STONE) }
+    let spine: [i64; 16] = [k.VWALL, k.HWALL, k.HWALL, k.HWALL, k.VWALL, k.TRCORNER, k.TLCORNER, k.TDWALL, k.VWALL, k.BRCORNER, k.BLCORNER, k.TUWALL, k.VWALL, k.TLWALL, k.TRWALL, k.CROSSWALL]
+    let set: Vec<(i64, i64, i64)> = []
+    for x in max(x1, 1)..x2 + 1 { for y in y1..y2 + 1 {
+        let t = g.typ(x, y)
+        if !is_wall(t) || t == k.DBWALL { continue }
+        let bits: i64 = 0
+        for (b, ex, ey) in [(8i64, 0i64, - 1i64), (4, 0, 1), (2, 1, 0), (1, - 1, 0)] {
+            if !g.wallish(x + ex, y + ey) { continue }
+            let buried = if ex != 0 { g.wall_or_stone(x, y - 1) && g.wall_or_stone(x, y + 1) && g.wall_or_stone(x + ex, y - 1) && g.wall_or_stone(x + ex, y + 1) } else { g.wall_or_stone(x - 1, y) && g.wall_or_stone(x + 1, y) && g.wall_or_stone(x - 1, y + ey) && g.wall_or_stone(x + 1, y + ey) }
+            if !buried { bits |= b }
+        }
+        if bits != 0 { set.push((x, y, spine[bits.to_u64()])) }
+    } }
+    for (x, y, t) in set { g.set_typ(x, y, t) }
+}
+
+// ---- traps ------------------------------------------------------------------------------
+
+pub fn Game.can_dig_down(g: Game) -> bool { !g.lvl.hardfloor && !g.at_bottom() && !g.is_invocation() }
+pub fn Game.can_fall(g: Game) -> bool { g.can_dig_down() || g.is_level("castle") }
+pub fn Game.maketrap(mut g: Game, x: i64, y: i64, kind: i64) {
+    if g.trap_at(x, y) is .Some(i) { let o = g.lvl.traps[i].kind; if o == k.MAGIC_PORTAL || o == k.VIBRATING_SQUARE { return }; g.del_trap(x, y) }
+    else if is_furniture(g.typ(x, y)) && !(is_pit(kind) || is_hole(kind)) { return }
+    let t = Trap { x, y, kind }
+    match kind {
+        k.SQKY_BOARD => t.note = g.rn2(12),
+        k.STATUE_TRAP => { let m = g.rndmonnum(); let id = g.mkcorpse(k.STATUE, m, x, y); if g.floor_by_id(id) is .Some(i) { g.lvl.objs[i].contents = [] } }
+        k.ROLLING_BOULDER_TRAP => {
+            let (dist, dir): (i64, i64) = (g.rn1(5, 4), g.rn2(8))
+            let ok = false
+            t.launch = Pos { x, y }
+            t.launch2 = Pos { x, y }
+            for n in 1..60 {
+                if dist < 2 { break }
+                let (ddx, ddy) = (dx(dir), dy(dir))
+                let clear = true
+                for j in 1..dist + 1 { for s in [1i64, - 1] { let (a, b) = (x + ddx * j * s, y + ddy * j * s); if !isok(a, b) || !space_pos(g.typ(a, b)) || g.is_liquid(a, b) || g.trap_at(a, b) is .Some(_) { clear = false } } }
+                if clear { t.launch = Pos { x: x + ddx * dist, y: y + ddy * dist }; t.launch2 = Pos { x: x - ddx * dist, y: y - ddy * dist }; ok = true; break }
+                dir = (dir + 1) % 8
+                if n % 8 == 0 { dist -= 1 }
+            }
+            if ok { let _ = g.mksobj_at(k.BOULDER, t.launch.x, t.launch.y) }
+        }
+        k.PIT | k.SPIKED_PIT | k.HOLE | k.TRAPDOOR => {
+            let u = g.typ(x, y)
+            if u == k.DOOR || is_wall(u) || u == k.SDOOR { g.set_flags(x, y, 0) }
+            if u < k.CORR && u != k.DOOR { g.set_typ(x, y, if u == k.STONE || u == k.SCORR { k.CORR } else { k.ROOM }) }
+            t.seen = kind == k.HOLE
+            if is_hole(kind) { t.dst = g.hole_dest() }
+        }
+        _ => (),
+    }
+    if g.trap_at(x, y) is .None { g.lvl.traps.push(t) }
+}
+fn Game.hole_dest(mut g: Game) -> LevId {
+    if g.is_level("castle") { return g.level_of("valley") }
+    let n = g.dgn[g.lvl.id.dnum.to_u64()].levels
+    // Nobody falls past the middle of the quest before seeing it, nor into the Sanctum before the ritual.
+    if g.lvl.id.dnum == DN_QUEST { let m = g.level_of("x-loca").dlev; if g.dgn[DN_QUEST.to_u64()].reached < m && g.lvl.id.dlev < m { n = m } }
+    else if g.lvl.id.dnum == DN_HELL && !g.u.invoked { n -= 1 }
+    let r = LevId { dnum: g.lvl.id.dnum, dlev: min(g.lvl.id.dlev + 1, n) }
+    while r.dlev < n && g.one(4) && !g.is_level_id(r) { r.dlev += 1 }
+    r
+}
+fn Game.random_trap(mut g: Game, noweb: bool) -> i64 {
+    let l = g.difficulty()
+    if g.is_level("rogue") { return match g.rn2(7) { 1 => k.ARROW_TRAP, 2 => k.DART_TRAP, 3 => k.TRAPDOOR, 4 => k.PIT, 5 => k.SLP_GAS_TRAP, 6 => k.RUST_TRAP, _ => k.BEAR_TRAP } }
+    if g.in_hell() && g.one(5) { return k.FIRE_TRAP }
+    for _ in 0..1000 {
+        let t = g.rnd(k.TRAPNUM - 1)
+        let ok = match t {
+            k.TRAPPED_DOOR | k.TRAPPED_CHEST | k.MAGIC_PORTAL | k.VIBRATING_SQUARE => false,
+            k.ROLLING_BOULDER_TRAP | k.SLP_GAS_TRAP => l >= 2,
+            k.LEVEL_TELEP => l >= 5 && !g.lvl.noteleport && g.dgn[g.lvl.id.dnum.to_u64()].levels > 1,
+            k.SPIKED_PIT => l >= 5, k.LANDMINE => l >= 6, k.WEB => l >= 7 || noweb, k.STATUE_TRAP | k.POLY_TRAP => l >= 8,
+            k.FIRE_TRAP => g.in_hell(), k.TELEP_TRAP => !g.lvl.noteleport, k.HOLE => g.one(7), _ => true,
+        }
+        if ok { return t }
+    }
+    k.ARROW_TRAP
+}
+pub const MKT_SEEN: i64 = 1
+pub const MKT_NOSPIDER: i64 = 2
+pub const MKT_NOVICTIM: i64 = 4
+/// Makes a trap in a room, in a maze (room < 0), or at an exact place.
+pub fn Game.mktrap(mut g: Game, num: i64, fl: i64, r: i64, at_: Option<Pos>) {
+    if at_ is .Some(p) { if g.is_liquid(p.x, p.y) { return } }
+    let kind = if num > 0 { num } else { g.random_trap(has(fl, MKT_NOSPIDER)) }
+    if is_hole(kind) && !g.can_fall() { kind = k.ROCKTRAP }
+    let spot: Option<Pos> = at_
+    if at_ is .None {
+        for _ in 0..200 {
+            let c = if r >= 0 { g.somexyspace(r) } else { g.mazexy() }
+            let Some(p) = c else { return }
+            if !g.occupied(p.x, p.y) && !((is_pit(kind) || is_hole(kind)) && g.boulder_at(p.x, p.y)) { spot = .Some(p); break }
+        }
+    }
+    let Some(p) = spot else { return }
+    g.maketrap(p.x, p.y, kind)
+    let Some(i) = g.trap_at(p.x, p.y) else { return }
+    if g.lvl.traps[i].kind != kind { return }
+    if kind == k.WEB && !has(fl, MKT_NOSPIDER) { let _ = g.makemon(k.PM_GIANT_SPIDER, p.x, p.y, 0) }
+    if has(fl, MKT_SEEN) { g.lvl.traps[i].seen = true }
+    let l = g.difficulty()
+    if g.making() && !has(fl, MKT_NOVICTIM) && l <= g.rnd(4) && kind != k.SQKY_BOARD && kind != k.RUST_TRAP && !(kind == k.ROLLING_BOULDER_TRAP && g.lvl.traps[i].launch.x == p.x && g.lvl.traps[i].launch.y == p.y) && !is_pit(kind) && (kind < k.HOLE || kind == k.MAGIC_TRAP) {
+        if kind == k.LANDMINE { g.lvl.traps[i].kind = k.PIT; g.lvl.traps[i].seen = true }
+        g.trap_victim(p.x, p.y, kind)
+    }
+}
+fn Game.trap_victim(mut g: Game, x: i64, y: i64, kind: i64) {
+    let ammo: i64 = match kind { k.ARROW_TRAP => k.ARROW, k.DART_TRAP => k.DART, k.ROCKTRAP => k.ROCK, _ => 0 }
+    if ammo > 0 { let o = g.mksobj(ammo, true, false); if kind == k.ARROW_TRAP { o.poisoned = false }; g.place(move o, x, y) }
+    while true {
+        let o = g.mkobj(match g.rn2(4) { 0 => k.WEAPON_CLASS, 1 => k.TOOL_CLASS, 2 => k.FOOD_CLASS, _ => k.GEM_CLASS }, false)
+        o.curse()
+        g.place(move o, x, y)
+        if g.rn2(5) != 0 { break }
+    }
+    let m = match g.rn2(15) { 0 => if kind == k.SLP_GAS_TRAP && !(g.difficulty() <= 2 && g.one(2)) { k.PM_HUMAN } else { k.PM_ELF }, 1 | 2 => k.PM_DWARF, 3 | 4 | 5 => k.PM_ORC, 6 | 7 | 8 | 9 => k.PM_GNOME, _ => k.PM_HUMAN }
+    if m == k.PM_GNOME && g.one(10) { let o = g.mksobj(if g.rn2(4) != 0 { k.TALLOW_CANDLE } else { k.WAX_CANDLE }, true, false); o.quan = 1; o.curse(); o.lit = !g.lit(x, y); g.place(move o, x, y) }
+    if m == k.PM_HUMAN && g.rn2(25) != 0 { m = g.rn1(k.PM_WIZARD - k.PM_ARCHEOLOGIST, k.PM_ARCHEOLOGIST) }
+    let id = g.mkcorpse(k.CORPSE, m, x, y)
+    if g.floor_by_id(id) is .Some(i) { g.lvl.objs[i].age -= 51 }
+}
+
+// ---- stairs and branches ----------------------------------------------------------------
+
+pub fn Game.mkstairs(mut g: Game, x: i64, y: i64, up: bool, ladder: bool) {
+    let id = g.lvl.id
+    if !ladder && id.dlev == (if up { 1 } else { g.dgn[id.dnum.to_u64()].levels }) { return }
+    g.lvl.stairs.push(Stair { x, y, up, ladder, to: LevId { dnum: id.dnum, dlev: id.dlev + (if up { - 1 } else { 1 }) } })
+    g.set_typ(x, y, if ladder { k.LADDER } else { k.STAIRS })
+    g.set_flags(x, y, if up { 1 } else { 2 })
+}
+pub fn Game.branch_here(g: Game) -> Option<u64> { for i in 0..g.branches.len() { if g.branches[i].from == g.lvl.id || g.branches[i].to == g.lvl.id { return .Some(i) } }; .None }
+pub fn Game.place_branch(mut g: Game, at_: Option<Pos>) {
+    let Some(i) = g.branch_here() else { return }
+    if g.bld.branched { return }
+    let spot: Option<Pos> = at_
+    if at_ is .None { spot = if g.tops() == 0 { g.mazexy() } else { let r = g.stair_room(); g.somexyspace(r) } }
+    let Some(p) = spot else { return }
+    let b = g.branches[i]
+    let first = b.from == g.lvl.id
+    let dest = if first { b.to } else { b.from }
+    g.bld.branched = true
+    if b.kind == 3 { g.maketrap(p.x, p.y, k.MAGIC_PORTAL); if g.trap_at(p.x, p.y) is .Some(t) { g.lvl.traps[t].dst = dest } }
+    else if b.kind != (if first { 1 } else { 2 }) {
+        let up = if first { b.up } else { !b.up }
+        g.lvl.stairs.push(Stair { x: p.x, y: p.y, up, to: dest })
+        g.set_typ(p.x, p.y, k.STAIRS)
+        g.set_flags(p.x, p.y, if up { 1 } else { 2 })
+    }
+}
+fn Game.stair_room(mut g: Game) -> i64 {
+    let n = g.tops()
+    for phase in [2i64, 1, 0] {
+        let ok: Vec<i64> = []
+        for r in 0..n { let q = g.lvl.rooms[r.to_u64()]; if q.joined && (phase < 1 || !g.room_stairs(r, true) && !g.room_stairs(r, false)) && (q.rtype == k.OROOM || phase < 2 && q.rtype == k.THEMEROOM) { ok.push(r) } }
+        if ok.len() > 0 { return ok[g.rn2(ok.len().to_i64()).to_u64()] }
+    }
+    g.rn2(n)
+}
+fn Game.generate_stairs(mut g: Game) {
+    for up in [false, true] {
+        if (if up { g.lvl.id.dlev == 1 } else { g.at_bottom() }) { continue }
+        let r = g.stair_room()
+        let p = g.somexyspace(r) ?? Pos { x: g.lvl.rooms[r.to_u64()].lx, y: g.lvl.rooms[r.to_u64()].ly }
+        g.mkstairs(p.x, p.y, up, false)
+    }
+}
+
+// ---- filling rooms ----------------------------------------------------------------------
+
+fn Game.feature_spot(mut g: Game, r: i64) -> Option<Pos> {
+    for _ in 0..200 { let Some(p) = g.somexyspace(r) else { return .None }; if !g.by_door(p.x, p.y) && g.typ(p.x, p.y) == k.ROOM { return .Some(p) } }
+    .None
+}
+pub fn random_line(mut g: Game, text: str) -> str {
+    let v = std.text.split_views(text, "\n")
+    for _ in 0..20 { let s: view str = v[g.rn2(v.len().to_i64()).to_u64()]; if s.len() > 0 { return s.to_owned() } }
+    ""
+}
+pub fn Game.make_grave(mut g: Game, x: i64, y: i64, text: str) {
+    let t = g.typ(x, y)
+    if t != k.ROOM && t != k.GRAVE || g.trap_at(x, y) is .Some(_) { return }
+    g.set_typ(x, y, k.GRAVE)
+    let s = if text.len() > 0 { text.clone() } else { random_line(mut g, data.EPITAPHS) }
+    g.engrave_at(x, y, E_HEAD, s)
+}
+fn Game.mkgrave(mut g: Game, r: i64) {
+    if g.lvl.rooms[r.to_u64()].rtype != k.OROOM { return }
+    let bell = g.one(10)
+    let Some(p) = g.feature_spot(r) else { return }
+    g.make_grave(p.x, p.y, if bell { "Saved by the bell!" } else { "" })
+    if g.one(3) { let o = g.mksobj(k.GOLD_PIECE, true, false); o.quan = g.rnd(20) + g.difficulty() * g.rnd(5); o.x = p.x; o.y = p.y; g.lvl.buried.push(move o) }
+    for _ in 0..g.rn2(5) { let o = g.mkobj(0, true); o.curse(); o.x = p.x; o.y = p.y; g.lvl.buried.push(move o) }
+    if bell { let _ = g.mksobj_at(k.BELL, p.x, p.y) }
+}
+pub fn Game.fill_ordinary(mut g: Game, r: i64, bonus: bool) {
+    let q = g.lvl.rooms[r.to_u64()]
+    if q.rtype != k.OROOM && q.rtype != k.THEMEROOM { return }
+    for j in 0..g.lvl.rooms.len() { if g.lvl.rooms[j].parent == r { g.fill_ordinary(j.to_i64(), false) } }
+    if q.fill != 1 { return }
+    if g.u.amulet || g.one(3) { if g.somexyspace(r) is .Some(p) { let id = g.makemon(- 1, p.x, p.y, MM_NOGRP); if g.mon_i(id) is .Some(i) { if g.lvl.mons[i].num == k.PM_GIANT_SPIDER && !g.occupied(p.x, p.y) { g.maketrap(p.x, p.y, k.WEB) } } } }
+    let x = max(8 - g.difficulty() / 6, 2)
+    for _ in 0..1000 { if !g.one(x) { break }; g.mktrap(0, 0, r, .None) }
+    if g.one(3) { if g.somexyspace(r) is .Some(p) { g.mkgold(0, p.x, p.y) } }
+    let rogue = g.is_level("rogue")
+    let had = false
+    if !rogue {
+        if g.one(10) { if g.feature_spot(r) is .Some(p) { g.set_typ(p.x, p.y, k.FOUNTAIN); if g.one(7) { g.set_flags(p.x, p.y, 4) } } }
+        if g.one(60) { if g.feature_spot(r) is .Some(p) { g.set_typ(p.x, p.y, k.SINK) } }
+        if g.one(60) && q.rtype == k.OROOM { if g.feature_spot(r) is .Some(p) { g.set_typ(p.x, p.y, k.ALTAR); let a = g.induced_align(10); g.set_flags(p.x, p.y, a) } }
+        if g.one(max(80 - g.depth() * 2, 2)) { g.mkgrave(r) }
+        if g.one(20) { if g.somexyspace(r) is .Some(p) { let _ = g.mkcorpse(k.STATUE, - 1, p.x, p.y) } }
+        if bonus { if g.somexyspace(r) is .Some(p) {
+            let mines = false
+            if g.branch_here() is .Some(i) { mines = g.lvl.id.dnum == DN_DOOM && g.branches[i].to.dnum == DN_MINES }
+            if mines { let t = if g.rn2(5) < 3 { k.FOOD_RATION } else if g.one(2) { k.LEMBAS_WAFER } else { k.CRAM_RATION }; let _ = g.mksobj_at(t, p.x, p.y) }
+            else if g.lvl.id.dnum == DN_DOOM && g.lvl.id.dlev < g.level_of("oracle").dlev && g.rn2(3) != 0 { g.supply_chest(p.x, p.y); had = true }
+        } }
+        if !had && g.one(max(g.tops() * 5 / 2, 1)) { if g.somexyspace(r) is .Some(p) { let t = if g.rn2(3) != 0 { k.LARGE_BOX } else { k.CHEST }; let _ = g.mksobj_at(t, p.x, p.y) } }
+        if g.one(27 + 3 * g.depth().abs()) { if g.somexyspace(r) is .Some(p) { if g.typ(p.x, p.y) == k.ROOM { let s = random_line(mut g, data.ENGRAVINGS); g.engrave_at(p.x, p.y, E_MARK, s) } } }
+    }
+    if g.one(3) {
+        if g.somexyspace(r) is .Some(p) { g.mkobj_at(0, p.x, p.y) }
+        for _ in 0..100 { if g.rn2(5) != 0 { break }; if g.somexyspace(r) is .Some(p) { g.mkobj_at(0, p.x, p.y) } }
+    }
+}
+fn Game.supply_chest(mut g: Game, x: i64, y: i64) {
+    let c = g.mksobj(if g.rn2(3) != 0 { k.CHEST } else { k.LARGE_BOX }, false, false)
+    c.locked = g.rn2(6) != 0
+    let list: [i64; 9] = [k.POT_EXTRA_HEALING, k.POT_SPEED, k.POT_GAIN_ENERGY, k.SCR_ENCHANT_WEAPON, k.SCR_ENCHANT_ARMOR, k.SCR_CONFUSE_MONSTER, k.SCR_SCARE_MONSTER, k.WAN_DIGGING, k.SPE_HEALING]
+    for _ in 0..50 {
+        let t = if g.one(2) { list[g.rn2(9).to_u64()] } else { k.POT_HEALING }
+        let o = g.mksobj(t, true, false)
+        if t == k.POT_HEALING && g.rn2(2) != 0 { o.quan = 2 }
+        let bad = o.cursed
+        put_in(mut c, move o)
+        if !(bad || g.one(5)) { break }
+    }
+    if g.rn2(3) != 0 {
+        let cls: [i64; 10] = [k.FOOD_CLASS, k.WEAPON_CLASS, k.ARMOR_CLASS, k.GEM_CLASS, k.SCROLL_CLASS, k.POTION_CLASS, k.RING_CLASS, - k.SPBOOK_CLASS, - k.SPBOOK_CLASS, - k.SPBOOK_CLASS]
+        let w = cls[g.rn2(10).to_u64()]
+        let o = g.mkobj(w, false)
+        if w < 0 { for _ in 0..(if g.depth() > 2 { 2i64 } else { 3 }) { let p = g.mkobj(w, false); if p.t().oc2 < o.t().oc2 { o = move p } } }
+        put_in(mut c, move o)
+    }
+    g.place(move c, x, y)
+}
+/// The alignment mask an altar gets by chance, leaning towards the level's own.
+pub fn Game.induced_align(mut g: Game, pct: i64) -> i64 {
+    let a = g.level_align()
+    if a != 0 && g.rn2(100) < pct { return a }
+    match g.rn2(3) { 0 => k.AM_CHAOTIC, 1 => k.AM_NEUTRAL, _ => k.AM_LAWFUL }
+}
+pub fn mask_align(m: i64) -> i64 { match m & k.AM_MASK { k.AM_LAWFUL => 1, k.AM_NEUTRAL => 0, k.AM_CHAOTIC => - 1, _ => k.A_NONE } }
+pub fn align_mask(a: i64) -> i64 { if a == k.A_NONE { 0 } else if a > 0 { k.AM_LAWFUL } else if a < 0 { k.AM_CHAOTIC } else { k.AM_NEUTRAL } }
+
+fn Game.pick_room(mut g: Game, strict: bool) -> i64 {
+    let n = g.tops()
+    let r = g.rn2(n)
+    for _ in 0..n {
+        let q = g.lvl.rooms[r.to_u64()]
+        let (up, dn) = (g.room_stairs(r, true), g.room_stairs(r, false))
+        if q.rtype == k.OROOM && !(if strict { up || dn } else { up || dn && g.rn2(3) != 0 }) && (q.doors == 1 || g.one(5)) { return r }
+        r = (r + 1) % n
+    }
+    return - 1
+}
+fn Game.mkzoo(mut g: Game, t: i64) { let r = g.pick_room(false); if r >= 0 { g.lvl.rooms[r.to_u64()].rtype = t; g.lvl.rooms[r.to_u64()].fill = 1 } }
+fn Game.mkshop(mut g: Game) {
+    for r in 0..g.tops() {
+        let q = g.lvl.rooms[r.to_u64()]
+        if q.rtype != k.OROOM || q.doors != 1 || q.irregular || g.room_stairs(r, true) || g.room_stairs(r, false) { continue }
+        let sub = false
+        for z in g.lvl.rooms { if z.parent == r { sub = true } }
+        if sub { continue }
+        for x in q.lx - 1..q.hx + 2 { for y in q.ly - 1..q.hy + 2 { g.lvl.tiles[tix(x, y)].lit = true } }
+        g.lvl.rooms[r.to_u64()].lit = true
+        let j = g.rnd(100)
+        let i: u64 = 0
+        while true { j -= data.SHOPS[i].prob; if j <= 0 { break }; i += 1 }
+        if (q.hx - q.lx + 1) * (q.hy - q.ly + 1) > 20 && (data.SHOPS[i].cls == k.WAND_CLASS || data.SHOPS[i].cls == k.SPBOOK_CLASS) { i = 0 }
+        g.lvl.rooms[r.to_u64()].rtype = k.SHOPBASE + i.to_i64()
+        g.lvl.rooms[r.to_u64()].fill = 1
+        return
+    }
+}
+fn Game.mkswamp(mut g: Game) {
+    let eels: i64 = 0
+    for _ in 0..5 {
+        let r = g.rn2(g.tops())
+        let q = g.lvl.rooms[r.to_u64()]
+        if q.rtype != k.OROOM || g.room_stairs(r, true) || g.room_stairs(r, false) { continue }
+        g.lvl.rooms[r.to_u64()].rtype = k.SWAMP
+        for x in q.lx..q.hx + 1 { for y in q.ly..q.hy + 1 {
+            if g.typ(x, y) != k.ROOM || g.room_of(x, y) != r + ROOMOFF || g.top_obj(x, y) is .Some(_) || g.mon_at(x, y) is .Some(_) || g.trap_at(x, y) is .Some(_) || g.by_door(x, y) { continue }
+            if (x + y) % 2 != 0 { g.del_engr(x, y); g.set_typ(x, y, k.POOL); if eels == 0 || g.one(4) { let _ = g.makemon(if g.rn2(5) != 0 { k.PM_GIANT_EEL } else if g.one(2) { k.PM_ELECTRIC_EEL } else { k.PM_PIRANHA }, x, y, 0); eels += 1 } }
+            else if g.one(4) { let m = g.mkclass(k.S_FUNGUS, 0); if m >= 0 { let _ = g.makemon(m, x, y, 0) } }
+        } }
+        g.lvl.has_swamp = true
+    }
+}
+fn Game.mktemple(mut g: Game) {
+    let r = g.pick_room(true)
+    if r < 0 { return }
+    g.lvl.rooms[r.to_u64()].rtype = k.TEMPLE
+    let q = g.lvl.rooms[r.to_u64()]
+    let (x, y) = (q.lx + (q.hx - q.lx) / 2, q.ly + (q.hy - q.ly) / 2)
+    if (q.hx - q.lx) % 2 != 0 && g.rn2(2) != 0 { x += 1 }
+    if (q.hy - q.ly) % 2 != 0 && g.rn2(2) != 0 { y += 1 }
+    if g.room_of(x, y) != r + ROOMOFF || g.typ(x, y) != k.ROOM { if g.somexyspace(r) is .Some(p) { x = p.x; y = p.y } }
+    g.set_typ(x, y, k.ALTAR)
+    let a = g.induced_align(80)
+    g.set_flags(x, y, a | k.AM_SHRINE)
+    g.mkpriest(r, x, y, false)
+    g.lvl.has_temple = true
+}
+/// Puts a priest by an altar.
+pub fn Game.mkpriest(mut g: Game, r: i64, x: i64, y: i64, high: bool) {
+    let num = if high { k.PM_HIGH_CLERIC } else { k.PM_ALIGNED_CLERIC }
+    let s = g.rn2(8)
+    let (px, py) = (x, y)
+    for i in 0..8i64 { let (a, b) = (x + dx((i + s) % 8), y + dy((i + s) % 8)); if g.goodpos(a, b, num) { px = a; py = b; break } }
+    let id = g.makemon(num, px, py, MM_ADJ)
+    let Some(i) = g.mon_i(id) else { return }
+    let al = mask_align(g.flags(x, y))
+    g.lvl.mons[i].priest = .Some(Priest { room: r, align: al, pos: Pos { x, y }, at: g.lvl.id, high })
+    g.lvl.mons[i].peaceful = true
+    g.lvl.mons[i].minion = false
+    g.lvl.mons[i].sleeping = false
+    g.lvl.mons[i].trapseen = - 1
+    let m = std.mem.replace(mut g.lvl.mons[i], Mon {})
+    g.set_malign(mut m)
+    if high && al == k.A_NONE && g.is_level("sanctum") { g.mongets(mut m, k.AMULET_OF_YENDOR) }
+    for _ in 0..g.rn1(3, 2) { let o = g.mkobj(- k.SPBOOK_CLASS, false); mon_take(mut m, move o) }
+    for j in 0..m.inv.len() { if m.inv[j].worn & k.W_ARMC != 0 && g.one(2) { if al == g.u.align { m.inv[j].cursed = false } else { m.inv[j].curse() } } }
+    g.lvl.mons[i] = move m
+    g.lvl.has_temple = true
+}
+
+fn Game.zoo_mon(mut g: Game, t: i64, queen: bool) -> i64 {
+    match t {
+        k.COURT => { let i = g.rn2(60) + g.rn2(3 * g.difficulty()); if i > 100 { g.mkclass(k.S_DRAGON, 0) } else if i > 95 { g.mkclass(k.S_GIANT, 0) } else if i > 85 { g.mkclass(k.S_TROLL, 0) } else if i > 75 { g.mkclass(k.S_CENTAUR, 0) } else if i > 60 { g.mkclass(k.S_ORC, 0) } else if i > 45 { k.PM_BUGBEAR } else if i > 30 { k.PM_HOBGOBLIN } else if i > 15 { g.mkclass(k.S_GNOME, 0) } else { g.mkclass(k.S_KOBOLD, 0) } }
+        k.BARRACKS => { let r = g.rnd(80 + g.difficulty()); if r < 80 { k.PM_SOLDIER } else if r < 95 { k.PM_SERGEANT } else if r < 99 { k.PM_LIEUTENANT } else { k.PM_CAPTAIN } }
+        k.MORGUE => { let i = g.rn2(100); let hd = g.rn2(g.difficulty()); if hd > 10 && i < 10 && g.in_hell() { g.mkclass(k.S_DEMON, 0) } else if hd > 8 && i > 85 { g.mkclass(k.S_VAMPIRE, 0) } else if i < 20 { k.PM_GHOST } else if i < 40 { k.PM_WRAITH } else { g.mkclass(k.S_ZOMBIE, 0) } }
+        k.BEEHIVE => if queen { k.PM_QUEEN_BEE } else { k.PM_KILLER_BEE },
+        k.LEPREHALL => k.PM_LEPRECHAUN,
+        k.COCKNEST => k.PM_COCKATRICE,
+        k.ANTHOLE => match (g.seed.to_i64().abs() % 3 + g.difficulty()) % 3 { 0 => k.PM_SOLDIER_ANT, 1 => k.PM_FIRE_ANT, _ => k.PM_GIANT_ANT },
+        _ => - 1,
+    }
+}
+fn Game.fill_zoo(mut g: Game, r: i64) {
+    let q = g.lvl.rooms[r.to_u64()]
+    let t = q.rtype
+    let (tx, ty): (i64, i64) = (0, 0)
+    let doors = g.room_doors(r)
+    let gold: i64 = 500 * g.difficulty()
+    if t == k.COURT {
+        for x in q.lx..q.hx + 1 { for y in q.ly..q.hy + 1 { if g.typ(x, y) == k.THRONE { tx = x; ty = y } } }
+        if tx == 0 { if g.somexyspace(r) is .Some(p) { tx = p.x; ty = p.y } }
+        let i = g.rnd(g.difficulty())
+        let m: i64 = if i > 9 { k.PM_OGRE_TYRANT } else if i > 5 { k.PM_ELVEN_MONARCH } else if i > 2 { k.PM_DWARF_RULER } else { k.PM_GNOME_RULER }
+        let id = g.makemon(m, tx, ty, 0)
+        if g.mon_i(id) is .Some(j) { g.lvl.mons[j].sleeping = true; g.lvl.mons[j].peaceful = false; let w = std.mem.replace(mut g.lvl.mons[j], Mon {}); g.mongets(mut w, k.MACE); g.set_malign(mut w); g.lvl.mons[j] = move w }
+    }
+    if t == k.BEEHIVE { tx = q.lx + (q.hx - q.lx + 1) / 2; ty = q.ly + (q.hy - q.ly + 1) / 2; if q.irregular && !g.in_room(r, tx, ty) { if g.somexyspace(r) is .Some(p) { tx = p.x; ty = p.y } } }
+    for x in q.lx..q.hx + 1 { for y in q.ly..q.hy + 1 {
+        if q.irregular { if !g.in_room(r, x, y) || doors.len() > 0 && distmin(x, y, doors[0].x, doors[0].y) <= 1 { continue } }
+        else if !space_pos(g.typ(x, y)) || doors.len() > 0 && (x == q.lx && doors[0].x == x - 1 || x == q.hx && doors[0].x == x + 1 || y == q.ly && doors[0].y == y - 1 || y == q.hy && doors[0].y == y + 1) { continue }
+        if t == k.COURT && g.typ(x, y) == k.THRONE { continue }
+        let m = g.zoo_mon(t, x == tx && y == ty)
+        let id = g.makemon(m, x, y, MM_ASLEEP | MM_NOGRP)
+        if g.mon_i(id) is .Some(j) { g.lvl.mons[j].sleeping = true; if t == k.COURT { g.lvl.mons[j].peaceful = false } }
+        match t {
+            k.ZOO | k.LEPREHALL => { let i = if doors.len() > 0 { let d = dist2(x, y, doors[0].x, doors[0].y); d * d } else { gold }; if i >= gold { i = 5 * g.difficulty() }; gold -= i; let n = g.rn1(max(i, 1), 10); g.mkgold(n, x, y) }
+            k.MORGUE => { if g.one(5) { let m = g.rn1(k.PM_WIZARD - k.PM_ARCHEOLOGIST + 1, k.PM_ARCHEOLOGIST); let _ = g.mkcorpse(k.CORPSE, m, x, y) }; if g.one(10) { let b = if g.rn2(3) != 0 { k.LARGE_BOX } else { k.CHEST }; let _ = g.mksobj_at(b, x, y) }; if g.one(5) { g.make_grave(x, y, "") } }
+            k.BEEHIVE => if g.one(3) { let _ = g.mksobj_at(k.LUMP_OF_ROYAL_JELLY, x, y) },
+            k.BARRACKS => if g.one(20) { let b = if g.rn2(3) != 0 { k.LARGE_BOX } else { k.CHEST }; let _ = g.mksobj_at(b, x, y) },
+            k.COCKNEST => if g.one(3) { let m = g.rn1(k.PM_WIZARD - k.PM_ARCHEOLOGIST + 1, k.PM_ARCHEOLOGIST); let id = g.mkcorpse(k.STATUE, m, x, y); let n = g.rn2(5); for _ in 0..n { let o = g.mkobj(0, false); if g.floor_by_id(id) is .Some(i) { put_in(mut g.lvl.objs[i], move o) } } },
+            k.ANTHOLE => if g.one(3) { g.mkobj_at(k.FOOD_CLASS, x, y) },
+            _ => (),
+        }
+    } }
+    if t == k.COURT {
+        g.set_typ(tx, ty, k.THRONE)
+        if g.somexyspace(r) is .Some(p) { let c = g.mksobj(k.CHEST, true, false); let o = g.mksobj(k.GOLD_PIECE, true, false); o.quan = g.rn1(50 * g.difficulty(), 10); put_in(mut c, move o); g.place(move c, p.x, p.y) }
+    }
+}
+/// Stocks shops, zoos, vaults and the like.
+pub fn Game.fill_special(mut g: Game, r: i64) {
+    for j in 0..g.lvl.rooms.len() { if g.lvl.rooms[j].parent == r { g.fill_special(j.to_i64()) } }
+    let q = g.lvl.rooms[r.to_u64()]
+    if q.rtype == k.OROOM || q.rtype == k.THEMEROOM || q.fill == 0 { return }
+    if q.fill == 1 {
+        if q.rtype >= k.SHOPBASE { g.stock_shop(r); return }
+        match q.rtype {
+            k.VAULT => for x in q.lx..q.hx + 1 { for y in q.ly..q.hy + 1 { let n = g.rn1(max(g.depth().abs() * 100, 1), 51); g.mkgold(n, x, y) } },
+            k.COURT | k.ZOO | k.BEEHIVE | k.ANTHOLE | k.COCKNEST | k.LEPREHALL | k.MORGUE | k.BARRACKS => g.fill_zoo(r),
+            _ => (),
+        }
+    }
+    match q.rtype { k.VAULT => g.lvl.has_vault = true, k.ZOO => g.lvl.has_zoo = true, k.COURT => g.lvl.has_court = true, k.MORGUE => { g.lvl.has_morgue = true; g.lvl.graveyard = true }, k.BEEHIVE => g.lvl.has_beehive = true, k.BARRACKS => g.lvl.has_barracks = true, k.TEMPLE => g.lvl.has_temple = true, k.SWAMP => g.lvl.has_swamp = true, _ => () }
+}
+
+// ---- shops ------------------------------------------------------------------------------
+
+/// What a shop puts on one square: a class, or an exact type when negative.
+pub fn Game.shop_item(mut g: Game, rtype: i64) -> i64 {
+    let s = (rtype - k.SHOPBASE).to_u64()
+    if s >= data.SHOPS.len() { return 0 }
+    let j = g.rnd(100)
+    for (p, t) in data.SHOPS[s].items { j -= p; if j <= 0 { return t } }
+    data.SHOPS[s].cls
+}
+/// The square just inside a shop's door, and the door.
+fn Game.shop_door(g: Game, r: i64) -> Option<(Pos, Pos)> {
+    let q = g.lvl.rooms[r.to_u64()]
+    for d in g.room_doors(r) {
+        for i in [0i64, 2, 4, 6] {
+            let (x, y) = (d.x + dx(i), d.y + dy(i))
+            let ok = if q.irregular { isok(x, y) && !g.lvl.tiles[tix(x, y)].edge && g.room_of(x, y) == r + ROOMOFF } else { x >= q.lx && x <= q.hx && y >= q.ly && y <= q.hy }
+            if ok { return .Some((Pos { x, y }, d)) }
+        }
+    }
+    .None
+}
+fn Game.stock_shop(mut g: Game, r: i64) {
+    let Some((at_, door)) = g.shop_door(r) else { return }
+    let q = g.lvl.rooms[r.to_u64()]
+    let st = (q.rtype - k.SHOPBASE).to_u64()
+    if g.mon_at(at_.x, at_.y) is .Some(i) { g.rloc(i) }
+    let id = g.makemon(k.PM_SHOPKEEPER, at_.x, at_.y, MM_PEACE)
+    let Some(i) = g.mon_i(id) else { return }
+    let m = std.mem.replace(mut g.lvl.mons[i], Mon {})
+    m.peaceful = true
+    m.sleeping = false
+    m.trapseen = - 1
+    g.set_malign(mut m)
+    let c = 1000 + 30 * g.rnd(100)
+    g.mon_gold(mut m, c)
+    let cls = data.SHOPS[st].cls
+    if cls == k.RING_CLASS { g.mongets(mut m, k.TOUCHSTONE) }
+    if cls == k.TOOL_CLASS || cls == k.WAND_CLASS || cls == k.RING_CLASS && g.rn2(2) != 0 || cls == 0 && g.rn2(5) != 0 { g.mongets(mut m, k.SCR_CHARGING) }
+    let names = std.text.split_views(data.SHOPS[st].keepers, "|")
+    let n: view str = names[((id + g.seed.to_i64().abs() % 100 + g.lvl.id.dlev * 7 + g.lvl.id.dnum) % names.len().to_i64()).to_u64()]
+    let nm: str = n.to_owned()
+    m.female = id % 2 == 1
+    if g.lvl.town && data.SHOPS[st].name.starts_with("light") { nm = "Izchak"; m.female = false }
+    if nm.len() > 1 { let c0 = nm.byte(0); if c0 == '_' || c0 == '-' || c0 == '|' || c0 == '+' { m.female = c0 == '_' || c0 == '-'; let s: view str = nm[1..]; nm = s.to_owned() } }
+    m.shk = .Some(Shk { room: r, shoptype: q.rtype, pos: at_, door, at: g.lvl.id, name: nm })
+    g.lvl.mons[i] = move m
+    // The door: never missing, never trapped; locked means closed for inventory.
+    if g.typ(door.x, door.y) == k.SDOOR { g.set_typ(door.x, door.y, k.DOOR) }
+    let f = g.flags(door.x, door.y)
+    if f == k.D_NODOOR { f = k.D_ISOPEN }
+    if has(f, k.D_TRAPPED) { f = k.D_LOCKED }
+    g.set_flags(door.x, door.y, f)
+    if f == k.D_LOCKED { let (x, y) = (2 * door.x - at_.x, 2 * door.y - at_.y); g.engrave_at(x, y, E_DUST, "Closed for inventory"); if g.typ(x, y) != k.CORR && g.typ(x, y) != k.ROOM { g.set_typ(x, y, k.CORR) } }
+    for x in q.lx..q.hx + 1 { for y in q.ly..q.hy + 1 {
+        if q.irregular { if !g.in_room(r, x, y) || distmin(x, y, door.x, door.y) <= 1 { continue } }
+        else if x == q.lx && door.x == x - 1 || x == q.hx && door.x == x + 1 || y == q.ly && door.y == y - 1 || y == q.hy && door.y == y + 1 { continue }
+        if !space_pos(g.typ(x, y)) || is_furniture(g.typ(x, y)) { continue }
+        if g.rn2(100) < g.depth() && g.mon_at(x, y) is .None { let m = g.mkclass(k.S_MIMIC, 0); if m >= 0 { let _ = g.makemon(m, x, y, 0); continue } }
+        let t = g.shop_item(q.rtype)
+        if t < 0 { let _ = g.mksobj_at(- t, x, y) }
+        else if t > k.MAXOCLASSES { g.mkveggy(x, y) }
+        else { g.mkobj_at(t, x, y) }
+    } }
+    if g.is_level("orcus") { if g.mon_i(id) is .Some(j) { g.lvl.mons[j].hp = 0 } }
+    g.lvl.has_shop = true
+}
+fn Game.mkveggy(mut g: Game, x: i64, y: i64) {
+    for _ in 0..200 { let o = g.mkobj(k.FOOD_CLASS, false); let m = o.t().mat; if m == k.VEGGY || o.otyp == k.EGG || o.otyp == k.TIN && o.spe == 1 { g.place(move o, x, y); return } }
+}
+
+// ---- mazes and caves --------------------------------------------------------------------
+
+pub fn Game.mazexy(mut g: Game) -> Option<Pos> {
+    let want = if g.lvl.corrmaze { k.CORR } else { k.ROOM }
+    for _ in 0..200 { let (x, y) = (g.rnd(XMAZE), g.rnd(YMAZE)); if g.typ(x, y) == want { return .Some(Pos { x, y }) } }
+    for x in 1..XMAZE + 1 { for y in 1..YMAZE + 1 { if g.typ(x, y) == want { return .Some(Pos { x, y }) } } }
+    .None
+}
+/// Carves a maze from (x, y) through solid rock on odd squares.
+pub fn Game.walkfrom(mut g: Game, x0: i64, y0: i64, t: i64, mx: i64, my: i64) {
+    let st: Vec<Pos> = [Pos { x: x0, y: y0 }]
+    while st.len() > 0 {
+        let p = st[st.len() - 1]
+        if g.typ(p.x, p.y) != k.DOOR { g.set_typ(p.x, p.y, t); g.set_flags(p.x, p.y, 0) }
+        let ok: Vec<i64> = []
+        for d in [0i64, 2, 4, 6] { let (a, b) = (p.x + 2 * dx(d), p.y + 2 * dy(d)); if a >= 3 && b >= 3 && a <= mx && b <= my && g.typ(a, b) == k.STONE { ok.push(d) } }
+        if ok.len() == 0 { st.truncate(st.len() - 1); continue }
+        let d = ok[g.rn2(ok.len().to_i64()).to_u64()]
+        g.set_typ(p.x + dx(d), p.y + dy(d), t)
+        st.push(Pos { x: p.x + 2 * dx(d), y: p.y + 2 * dy(d) })
+    }
+}
+pub fn Game.create_maze(mut g: Game, cw0: i64, wt0: i64, noends: bool) {
+    let cw = if cw0 == - 1 { g.rnd(4) } else { cw0 }
+    let wt = if wt0 == - 1 { g.rnd(4) - cw } else { wt0 }
+    wt = clamp(wt, 1, 5)
+    cw = clamp(cw, 1, 5)
+    let sc = cw + wt
+    let (rx, ry) = (XMAZE / sc * 2, YMAZE / sc * 2)
+    let floor = if g.lvl.corrmaze { k.CORR } else { k.ROOM }
+    for x in 2..rx + 1 { for y in 2..ry + 1 { g.set_typ(x, y, if g.lvl.corrmaze || x % 2 == 1 && y % 2 == 1 { k.STONE } else { k.HWALL }) } }
+    g.walkfrom(3 + 2 * g.rn2(rx / 2 - 1), 3 + 2 * g.rn2(ry / 2 - 1), floor, rx, ry)
+    if noends {
+        for x in 3..rx { for y in 3..ry {
+            if x % 2 == 0 || y % 2 == 0 || !accessible(g.typ(x, y)) { continue }
+            let ok: Vec<i64> = []
+            let shut: i64 = 0
+            for d in [0i64, 2, 4, 6] {
+                let (a, b, e, f) = (x + dx(d), y + dy(d), x + 2 * dx(d), y + 2 * dy(d))
+                if e < 3 || f < 3 || e >= rx || f >= ry { shut += 1; continue }
+                if !accessible(g.typ(a, b)) { shut += 1; if accessible(g.typ(e, f)) { ok.push(d) } }
+            }
+            if shut >= 3 && ok.len() > 0 { let d = ok[g.rn2(ok.len().to_i64()).to_u64()]; g.set_typ(x + dx(d), y + dy(d), floor) }
+        } }
+    }
+    if sc > 2 {
+        let old: Vec<u8> = []
+        for t in g.lvl.tiles { old.push(t.typ) }
+        let (x, a): (i64, i64) = (2, 2)
+        while a < XMAZE {
+            let w = if x % 2 == 1 { cw } else if x == 2 || x == rx { 1 } else { wt }
+            let (y, b): (i64, i64) = (2, 2)
+            while b < YMAZE {
+                let h = if y % 2 == 1 { cw } else if y == 2 || y == ry { 1 } else { wt }
+                for p in 0..w { for q in 0..h { if a + p < XMAZE && b + q < YMAZE && x <= rx && y <= ry { g.set_typ(a + p, b + q, old[tix(x, y)].to_i64()) } } }
+                b += h
+                y += 1
+            }
+            a += w
+            x += 1
+        }
+        for x in 2..XMAZE + 1 { for y in 2..YMAZE + 1 { if x >= XMAZE - 1 && !g.lvl.corrmaze && accessible(g.typ(x, y)) || y >= YMAZE - 1 && !g.lvl.corrmaze && accessible(g.typ(x, y)) { g.set_typ(x, y, k.HWALL) } } }
+    }
+}
+fn Game.populate_maze(mut g: Game) {
+    for _ in 0..g.rn1(8, 11) { if g.mazexy() is .Some(p) { let c = if g.rn2(2) != 0 { k.GEM_CLASS } else { 0 }; g.mkobj_at(c, p.x, p.y) } }
+    for _ in 0..g.rn1(10, 2) { if g.mazexy() is .Some(p) { let _ = g.mksobj_at(k.BOULDER, p.x, p.y) } }
+    for _ in 0..g.rn2(3) { if g.mazexy() is .Some(p) { let _ = g.makemon(k.PM_MINOTAUR, p.x, p.y, 0) } }
+    for _ in 0..g.rn1(5, 7) { if g.mazexy() is .Some(p) { let _ = g.makemon(- 1, p.x, p.y, 0) } }
+    for _ in 0..g.rn1(6, 7) { if g.mazexy() is .Some(p) { g.mkgold(0, p.x, p.y) } }
+    for _ in 0..g.rn1(6, 7) { g.mktrap(0, 0, - 1, .None) }
+}
+/// Where the vibrating square goes: well clear of the edges and the stairs.
+pub fn Game.vibrating_square(mut g: Game) {
+    for t in 0..2000i64 {
+        let (x, y) = (g.rn1(XMAZE - 11, 7), g.rn1(YMAZE - 9, 6))
+        if t < 1000 { if g.stair_dir(true) is .Some(s) { if x == s.x || y == s.y || (x - s.x).abs() == (y - s.y).abs() || distmin(x, y, s.x, s.y) <= 11 { continue } } }
+        if space_pos(g.typ(x, y)) && !g.occupied(x, y) { g.lvl.inv_pos = Pos { x, y }; g.lvl.traps.push(Trap { x, y, kind: k.VIBRATING_SQUARE }); return }
+    }
+}
+fn Game.make_plain_maze(mut g: Game) {
+    g.lvl.maze = true
+    g.lvl.corrmaze = g.one(3)
+    let inv = g.is_invocation()
+    if !inv && g.rn2(2) != 0 { let e = g.one(5); g.create_maze(- 1, - 1, e) } else { g.create_maze(1, 1, false) }
+    if !g.lvl.corrmaze { g.wallify(2, 2, XMAZE, YMAZE) }
+    if g.mazexy() is .Some(p) { g.mkstairs(p.x, p.y, true, false) }
+    if inv { g.vibrating_square() } else if g.mazexy() is .Some(p) { g.mkstairs(p.x, p.y, false, false) }
+    g.place_branch(.None)
+    g.populate_maze()
+}
+
+fn Game.around(g: Game, a: i64, b: i64, fg: i64) -> i64 {
+    let c: i64 = 0
+    for i in 0..8i64 { let (p, q) = (a + dx(i), b + dy(i)); if p > 0 && q >= 0 && p <= COLNO - 2 && q < ROWNO - 1 && g.typ(p, q) == fg { c += 1 } }
+    c
+}
+/// Natural caves, for the Mines and a few others.
+pub fn Game.mkmap(mut g: Game, fg: i64, bg: i64, smooth: bool, joined: bool, lit: bool, walled: bool) {
+    let (w, h): (i64, i64) = (COLNO - 2, ROWNO - 1)
+    for x in 1..COLNO { for y in 0..ROWNO { let i = tix(x, y); g.lvl.tiles[i].typ = bg.to_u8(); g.lvl.tiles[i].room = 0; g.lvl.tiles[i].lit = false } }
+    let n: i64 = 0
+    while n < w * h * 2 / 5 { let (x, y) = (g.rn1(w - 1, 2), g.rnd(h - 1)); if g.typ(x, y) == bg { g.set_typ(x, y, fg); n += 1 } }
+    for x in 2..w + 1 { for y in 1..h { let c = g.around(x, y, fg); if c < 3 { g.set_typ(x, y, bg) } else if c > 4 { g.set_typ(x, y, fg) } } }
+    for pass in 0..(if smooth { 3i64 } else { 1 }) {
+        let next: Vec<(i64, i64)> = []
+        for x in 2..w + 1 { for y in 1..h { let c = g.around(x, y, fg); if pass == 0 && c == 5 || pass > 0 && c < 3 { next.push((x, y)) } } }
+        for (x, y) in next { g.set_typ(x, y, bg) }
+    }
+    if joined { g.join_caves(fg, bg) }
+    if walled { g.wall_around() }
+    if lit { for i in 0..g.lvl.tiles.len() { let t = g.lvl.tiles[i].typ.to_i64(); if t == fg && !is_rock(fg) || t == bg && !is_rock(bg) || t == bg && bg == k.TREE || walled && is_wall(t) { g.lvl.tiles[i].lit = true } } }
+    for i in 0..g.lvl.tiles.len() { if lava_typ(g.lvl.tiles[i].typ.to_i64()) { g.lvl.tiles[i].lit = true } }
+}
+/// Draws walls wherever floor meets rock.
+pub fn Game.wall_around(mut g: Game) {
+    let v: Vec<(i64, i64, i64)> = []
+    for x in 1..COLNO { for y in 0..ROWNO { if g.typ(x, y) == k.STONE { for i in 0..8i64 { let t = g.typ(x + dx(i), y + dy(i)); if is_room(t) { v.push((x, y, if dy(i) != 0 { k.HWALL } else { k.VWALL })); break } } } } }
+    for (x, y, t) in v { g.set_typ(x, y, t) }
+}
+fn Game.join_caves(mut g: Game, fg: i64, bg: i64) {
+    let mark: Vec<i64> = Vec.filled<i64>(g.lvl.tiles.len(), 0)
+    let caves: Vec<Vec<Pos>> = []
+    for x in 2..COLNO - 1 { for y in 1..ROWNO - 1 {
+        if g.typ(x, y) != fg || mark[tix(x, y)] != 0 { continue }
+        let cells: Vec<Pos> = [Pos { x, y }]
+        mark[tix(x, y)] = 1
+        let i: u64 = 0
+        while i < cells.len() {
+            let p = cells[i]
+            i += 1
+            for d in 0..8i64 { let (a, b) = (p.x + dx(d), p.y + dy(d)); if isok(a, b) && g.typ(a, b) == fg && mark[tix(a, b)] == 0 { mark[tix(a, b)] = 1; cells.push(Pos { x: a, y: b }) } }
+        }
+        if cells.len() > 3 { caves.push(move cells) } else { for p in cells { g.set_typ(p.x, p.y, bg) } }
+    } }
+    let a: u64 = 0
+    for b in 1..max(caves.len().to_i64(), 1) {
+        let bi = b.to_u64()
+        let s = caves[a][g.rn2(caves[a].len().to_i64()).to_u64()]
+        let e = caves[bi][g.rn2(caves[bi].len().to_i64()).to_u64()]
+        let _ = g.dig_corridor(s, e, false, fg, bg)
+        if e.x > s.x || g.rn2(3) != 0 { a = bi }
+    }
+}
+
+// ---- making a whole level ---------------------------------------------------------------
+
+/// Makes the level `id` and puts it in `g.lvl`. The hero is placed later.
+pub fn Game.mklev(mut g: Game, id: LevId) {
+    g.lvl = Level { id, tiles: Vec.filled<Tile>((COLNO * ROWNO).to_u64(), Tile {}) }
+    g.bld = Build { on: true, map: Vec.filled<bool>((COLNO * ROWNO).to_u64(), false), rects: [Rect { lx: 0, ly: 0, hx: COLNO - 1, hy: ROWNO - 1 }] }
+    g.lvl.hot = g.in_hell()
+    g.set_gem_probs(max(g.depth(), 1))
+    let script = g.level_script()
+    if script.len() > 0 { g.lvl.script = script.clone(); g.run_script(script) }
+    else if g.in_hell() || g.rn2(5) != 0 && id.dnum == DN_DOOM && g.depth() > g.depth_of(g.level_of("medusa")) { g.make_plain_maze(); g.finish_level() }
+    else { g.make_rooms_level() }
+    g.bld = Build {}
+    for i in 0..g.lvl.rooms.len() { g.lvl.rooms[i].orig = g.lvl.rooms[i].rtype }
+    g.vision_stale = true
+}
+fn Game.make_rooms_level(mut g: Game) {
+    let d = g.depth()
+    let rogue = g.is_level("rogue")
+    if rogue { g.rogue_rooms() } else { g.themed_level() }
+    let branch = g.branch_here() is .Some(_)
+    let med = g.depth_of(g.level_of("medusa"))
+    let need: i64 = if branch { 4 } else { 3 }
+    if !rogue {
+        g.make_niches()
+        if g.bld.vault.x > 0 {
+            let v = g.check_room(g.bld.vault.x, 1, g.bld.vault.y, 1, true)
+            if v is .None { if g.bld.rects.len() > 0 && g.create_room(- 1, - 1, 2, 2, - 1, - 1, k.VAULT, 1) is .Some(_) { v = g.check_room(g.bld.vault.x, 1, g.bld.vault.y, 1, true) } }
+            if v is .Some((x, w, y, h)) {
+                let r = g.add_room(x, y, x + w, y + h, true, k.VAULT, false, - 1)
+                g.topologize(r)
+                g.lvl.rooms[r.to_u64()].joined = false
+                g.lvl.rooms[r.to_u64()].fill = 1
+                need += 1
+                g.knox_portal(x + w, y + h)
+                if !g.lvl.noteleport && g.one(3) { g.makeniche(k.TELEP_TRAP) }
+            }
+        }
+        if d > 1 && d < med && g.tops() >= need && g.rn2(d) < 3 { g.mkshop() }
+        else if d > 4 && g.one(6) { g.mkzoo(k.COURT) }
+        else if d > 5 && g.one(8) && g.vit[k.PM_LEPRECHAUN.to_u64()].gone == 0 { g.mkzoo(k.LEPREHALL) }
+        else if d > 6 && g.one(7) { g.mkzoo(k.ZOO) }
+        else if d > 8 && g.one(5) { g.mktemple() }
+        else if d > 9 && g.one(5) && g.vit[k.PM_KILLER_BEE.to_u64()].gone == 0 { g.mkzoo(k.BEEHIVE) }
+        else if d > 11 && g.one(6) { g.mkzoo(k.MORGUE) }
+        else if d > 12 && g.one(8) { g.mkzoo(k.ANTHOLE) }
+        else if d > 14 && g.one(4) && g.vit[k.PM_SOLDIER.to_u64()].gone == 0 { g.mkzoo(k.BARRACKS) }
+        else if d > 15 && g.one(6) { g.mkswamp() }
+        else if d > 16 && g.one(8) && g.vit[k.PM_COCKATRICE.to_u64()].gone == 0 { g.mkzoo(k.COCKNEST) }
+    }
+    g.place_branch(.None)
+    let fillable: i64 = 0
+    let tops = g.tops()
+    for r in 0..tops { let q = g.lvl.rooms[r.to_u64()]; if (q.rtype == k.OROOM || q.rtype == k.THEMEROOM) && q.fill == 1 { fillable += 1 } }
+    let bonus = if fillable > 0 { g.rn2(fillable) } else { - 1 }
+    for r in 0..tops {
+        let q = g.lvl.rooms[r.to_u64()]
+        let f = (q.rtype == k.OROOM || q.rtype == k.THEMEROOM) && q.fill == 1
+        g.fill_ordinary(r, f && bonus == 0)
+        if f { bonus -= 1 }
+    }
+    for r in 0..tops { g.fill_special(r) }
+    g.finish_level()
+}
+/// Called by the script runner between making themed rooms and filling them.
+pub fn Game.connect_rooms(mut g: Game) {
+    g.sort_rooms()
+    g.generate_stairs()
+    g.makecorridors()
+}
+fn Game.rogue_rooms(mut g: Game) {
+    // Nine cells, three by three; some hold only a corridor bend.
+    let at_: Vec<i64> = []
+    for cy in 0..3i64 { for cx in 0..3i64 {
+        if g.one(5) && at_.len() > 2 { at_.push(- 1); continue }
+        let (w, h) = (g.rn1(18, 4), g.rn1(3, 2))
+        let (x, y) = (3 + cx * 26 + g.rn2(24 - w), 2 + cy * 7 + g.rn2(max(5 - h, 1)))
+        let dark = g.rn2(g.depth()) >= 7
+        let r = g.add_room(x, y, min(x + w, COLNO - 4), min(y + h - 1, ROWNO - 3), !dark, k.OROOM, false, - 1)
+        g.topologize(r)
+        g.lvl.rooms[r.to_u64()].fill = 1
+        at_.push(r)
+    } }
+    g.sort_rooms()
+    g.generate_stairs()
+    g.makecorridors()
+    // The ghost of a hero from long ago, and what they left behind.
+    let r = g.rn2(g.tops())
+    if g.somexyspace(r) is .Some(p) {
+        let id = g.makemon(k.PM_GHOST, p.x, p.y, MM_ASLEEP)
+        if g.mon_i(id) is .Some(i) { g.lvl.mons[i].name = "Rodney"; g.lvl.mons[i].sleeping = true; g.lvl.mons[i].peaceful = false }
+        for (t, c, e) in [(k.FOOD_RATION, 4i64, 0i64), (k.MACE, 1, 1), (k.TWO_HANDED_SWORD, 1, 0), (k.BOW, 1, 1), (k.ARROW, 1, 0), (k.RING_MAIL, 1, 1), (k.PLATE_MAIL, 1, 0), (k.FAKE_AMULET_OF_YENDOR, 1, 0)] {
+            if t == k.FAKE_AMULET_OF_YENDOR && !g.one(2) || t != k.FAKE_AMULET_OF_YENDOR && t != k.FOOD_RATION && g.one(3) { continue }
+            let o = g.mksobj(t, true, false)
+            if t == k.FOOD_RATION { o.quan = g.rnd(7) } else if t == k.ARROW { o.quan = g.rn1(10, 25) } else { o.spe = e; let _ = c }
+            o.curse()
+            g.place(move o, p.x, p.y)
+        }
+    }
+}
+fn Game.knox_portal(mut g: Game, x: i64, y: i64) {
+    let d = g.depth()
+    if g.branch_here() is .Some(_) || g.lvl.id.dnum != DN_DOOM || d <= 10 || d >= g.depth_of(g.level_of("medusa")) || g.rn2(3) != 0 { return }
+    for i in 0..g.branches.len() { if g.branches[i].to.dnum == DN_KNOX && g.branches[i].from.dlev == 0 { g.branches[i].from = g.lvl.id; g.place_branch(.Some(Pos { x, y })) } }
+}
+/// Seeds gold and gems in the rock, puts kelp in the water and fixes what can be dug.
+pub fn Game.finish_level(mut g: Game) {
+    // Walls and rock around the edge of the map cannot be dug.
+    let (x0, x1, y0, y1): (i64, i64, i64, i64) = (COLNO, 0, ROWNO, 0)
+    for x in 1..COLNO { for y in 0..ROWNO { if g.typ(x, y) != k.STONE { x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) } } }
+    let e: i64 = if g.lvl.maze { 1 } else { 2 }
+    for x in 0..COLNO { for y in 0..ROWNO { if x <= x0 - e || x >= x1 + e || y <= y0 - e || y >= y1 + e || x <= 1 || y <= 0 || x >= COLNO - 1 || y >= ROWNO - 1 || g.lvl.maze && (x <= x0 || x >= x1 || y <= y0 || y >= y1) { g.lvl.tiles[tix(x, y)].nodig = true } } }
+    if !g.at_endgame() { for x in 2..COLNO - 2 { for y in 1..ROWNO - 1 { let t = g.typ(x, y); if (t == k.POOL || t == k.WATER) && g.one(10) || t == k.MOAT && g.one(30) { let _ = g.mksobj_at(k.KELP_FROND, x, y) } } } }
+    let sp = g.special_here()
+    let plain = sp.len() == 0 || sp == "oracle" || g.lvl.id.dnum == DN_MINES && !g.lvl.town
+    if !g.in_hell() && g.lvl.id.dnum != DN_VLAD && !g.lvl.arboreal && plain {
+        let gold = 20 + g.depth() / 3
+        let gem = gold / 4
+        if g.lvl.id.dnum == DN_MINES { gold *= 2; gem *= 3 } else if g.lvl.id.dnum == DN_QUEST { gold /= 4; gem /= 6 }
+        for x in 2..COLNO - 2 { for y in 1..ROWNO - 1 {
+            let solid = g.typ(x, y) == k.STONE && !g.lvl.tiles[tix(x, y)].nodig
+            for i in 0..8i64 { if g.typ(x + dx(i), y + dy(i)) != k.STONE { solid = false } }
+            if !solid { continue }
+            if g.rn2(1000) < gold { let o = g.mksobj(k.GOLD_PIECE, false, false); o.quan = 1 + g.rnd(gold * 3); o.x = x; o.y = y; if g.one(3) { g.lvl.buried.push(move o) } else { g.place(move o, x, y) } }
+            if g.rn2(1000) < gem { for _ in 0..g.rnd(2 + g.lvl.id.dlev / 3) { let o = g.mkobj(k.GEM_CLASS, false); if o.otyp != k.ROCK { o.x = x; o.y = y; if g.one(3) { g.lvl.buried.push(move o) } else { g.place(move o, x, y) } } } }
+        } }
+    }
+}
+/// Moves a monster to a random spot.
+pub fn Game.rloc(mut g: Game, i: u64) -> bool {
+    let num = g.lvl.mons[i].num
+    for t in 0..1000i64 {
+        let (x, y) = (g.rn1(COLNO - 3, 2), g.rn2(ROWNO))
+        if g.goodpos(x, y, num) && (t > 500 || g.making() || !g.cansee(x, y)) { g.put_mon(i, x, y); return true }
+    }
+    false
+}
+pub fn Game.put_mon(mut g: Game, i: u64, x: i64, y: i64) {
+    g.lvl.mons[i].x = x
+    g.lvl.mons[i].y = y
+    g.lvl.mons[i].trapped = false
+    for j in 0..g.lvl.mons[i].tail.len() { g.lvl.mons[i].tail[j] = Pos { x, y } }
+    if g.u.stuck == g.lvl.mons[i].id && !next2(x, y, g.u.x, g.u.y) { g.u.stuck = 0; g.u.swallowed = false }
+}

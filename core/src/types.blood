@@ -1,0 +1,245 @@
+/// BloodHack: NetHack 5.0 in Blood. A modified version of NetHack, 2026-12-28; see LICENSE.
+/// Everything the game remembers. A `Game` is one plain value: cloning it is a snapshot and
+/// packing it is a save file.
+namespace nh
+
+pub const COLNO: i64 = 80
+pub const ROWNO: i64 = 21
+
+@derive(Copy, Eq, bind.Pack)
+pub struct Pos { x: i64 = 0, y: i64 = 0 }
+
+@derive(Copy, Eq, bind.Pack)
+pub struct LevId { dnum: i64 = 0, dlev: i64 = 0 }
+
+/// One thing that can be carried, worn, dropped or opened.
+@derive(bind.Pack)
+pub struct Obj {
+    id: i64 = 0, otyp: i64 = 0, cls: i64 = 0, quan: i64 = 1, spe: i64 = 0,
+    x: i64 = 0, y: i64 = 0, let_: u8 = 0, art: i64 = 0,
+    cursed: bool = false, blessed: bool = false,
+    known: bool = false, dknown: bool = false, bknown: bool = false, rknown: bool = false, cknown: bool = false, lknown: bool = false,
+    ero: i64 = 0, ero2: i64 = 0, proof: bool = false,
+    locked: bool = false, broken: bool = false, trapped: bool = false, poisoned: bool = false,
+    lit: bool = false, greased: bool = false, unpaid: bool = false, nocharge: bool = false, thrown: bool = false,
+    rotten: bool = false, recharged: i64 = 0, mnum: i64 = - 1, use_n: i64 = 0, eaten: i64 = 0, age: i64 = 0,
+    worn: i64 = 0, tkind: i64 = 0, tat: i64 = 0, price: i64 = 0,
+    name: str = "", contents: Vec<Obj> = [],
+}
+
+@derive(bind.Pack)
+pub struct Mon {
+    id: i64 = 0, num: i64 = 0, cham: i64 = - 1, x: i64 = 0, y: i64 = 0, lev: i64 = 0,
+    hp: i64 = 0, hpmax: i64 = 0, mux: i64 = 0, muy: i64 = 0, move_: i64 = 0,
+    tame: i64 = 0, peaceful: bool = false, female: bool = false,
+    invis: bool = false, perminvis: bool = false, cancelled: bool = false, hidden: bool = false,
+    nosee: bool = false, blinded: i64 = 0, speed: i64 = 0, permspeed: i64 = 0,
+    flee: bool = false, fleetim: i64 = 0, sleeping: bool = false, frozen: i64 = 0, stun: bool = false, conf: bool = false,
+    trapped: bool = false, trapseen: i64 = 0, spec_used: i64 = 0, wait: bool = false, strat: i64 = 0,
+    /// 0 none, 1 furniture, 2 object, 3 monster; what a mimic or the Wizard looks like.
+    ap: i64 = 0, appear: i64 = 0,
+    shk: Option<Shk> = .None, priest: Option<Priest> = .None, guard: bool = false, minion: bool = false,
+    revived: bool = false, cloned: bool = false, avenge: bool = false, leashed: bool = false,
+    malign: i64 = 0, resists: i64 = 0, lastmove: i64 = 0, eating: i64 = 0, wieldwait: i64 = 0,
+    wielded: i64 = 0, track: Vec<Pos> = [Pos {}, Pos {}, Pos {}, Pos {}],
+    edog: Option<Edog> = .None, tail: Vec<Pos> = [], name: str = "", inv: Vec<Obj> = [],
+}
+
+@derive(Copy, bind.Pack)
+pub struct Edog { hungrytime: i64 = 0, droptime: i64 = 0, dropdist: i64 = 10000, apport: i64 = 0, whistle: i64 = 0, abuse: i64 = 0, starved: bool = false, kills: i64 = 0 }
+
+@derive(bind.Pack)
+pub struct Bill { oid: i64 = 0, price: i64 = 0, quan: i64 = 1, used: bool = false, what: str = "" }
+
+@derive(bind.Pack)
+pub struct Shk {
+    room: i64 = 0, shoptype: i64 = 0, pos: Pos = Pos {}, door: Pos = Pos {}, at: LevId = LevId {},
+    bill: Vec<Bill> = [], debit: i64 = 0, credit: i64 = 0, robbed: i64 = 0, loan: i64 = 0,
+    following: bool = false, angry: bool = false, surcharge: bool = false, dismiss: bool = false, visits: i64 = 0, name: str = "",
+}
+
+@derive(Copy, bind.Pack)
+pub struct Priest { room: i64 = 0, align: i64 = 0, pos: Pos = Pos {}, at: LevId = LevId {}, high: bool = false, cheap: i64 = 0, intone: i64 = 0, enter: i64 = 0, peace: i64 = 0, hostile: i64 = 0 }
+
+@derive(Copy, Eq, bind.Pack)
+pub struct Tile {
+    typ: u8 = 0, flags: u8 = 0, horiz: bool = false, lit: bool = false, waslit: bool = false, near: bool = false, trod: bool = false,
+    room: u8 = 0, edge: bool = false, candig: bool = false, nodig: bool = false, nopass: bool = false,
+    /// What the hero remembers here (see `glyph.blood`); 0 is nothing.
+    mem: u32 = 0,
+}
+
+@derive(Copy, bind.Pack)
+pub struct Room {
+    lx: i64 = 0, ly: i64 = 0, hx: i64 = 0, hy: i64 = 0, rtype: i64 = 0, orig: i64 = 0, lit: bool = false,
+    irregular: bool = false, joined: bool = true, fill: i64 = 0, parent: i64 = - 1, used: bool = true, doors: i64 = 0, visited: bool = false,
+}
+
+/// A doorway and the room it belongs to.
+@derive(Copy, bind.Pack)
+pub struct RDoor { x: i64 = 0, y: i64 = 0, room: i64 = 0 }
+
+@derive(Copy, bind.Pack)
+pub struct Trap { x: i64 = 0, y: i64 = 0, kind: i64 = 0, seen: bool = false, once: bool = false, byu: bool = false, dst: LevId = LevId {}, launch: Pos = Pos {}, launch2: Pos = Pos {}, note: i64 = 0, vtele: Pos = Pos {} }
+
+@derive(bind.Pack)
+pub struct Engraving { x: i64 = 0, y: i64 = 0, kind: i64 = 1, text: str = "", read: bool = false, at: i64 = 0 }
+
+/// A page of story text for the player to read. The interface shows these between commands.
+@derive(bind.Pack)
+pub struct Leaf { title: str = "", text: str = "" }
+
+/// Something broken in a shop: `cost` is asked for once, at `when`.
+@derive(Copy, bind.Pack)
+pub struct Damage { x: i64 = 0, y: i64 = 0, cost: i64 = 0, when: i64 = 0, door: bool = false, mine: bool = false }
+
+/// The corridor a vault guard digs, and how patient the guard still is.
+@derive(bind.Pack)
+pub struct Vault { id: i64 = 0, room: i64 = 0, goal: Pos = Pos {}, cells: Vec<Trap> = [], warned: i64 = 0, asked: i64 = 0, done: bool = false }
+
+@derive(Copy, bind.Pack)
+pub struct Stair { x: i64 = 0, y: i64 = 0, up: bool = false, ladder: bool = false, to: LevId = LevId {} }
+
+/// A cloud of gas over some squares.
+@derive(bind.Pack)
+pub struct Cloud { cells: Vec<Pos> = [], damage: i64 = 0, ttl: i64 = 0, byu: bool = false }
+
+/// A bubble of air in the Plane of Water, or a cloud in the Plane of Air.
+@derive(Copy, bind.Pack)
+pub struct Bubble { x: i64 = 0, y: i64 = 0, ddx: i64 = 0, ddy: i64 = 0, size: i64 = 0 }
+@derive(Copy, bind.Pack)
+pub struct Zone { lx: i64 = 0, ly: i64 = 0, hx: i64 = 0, hy: i64 = 0, nlx: i64 = 0, nly: i64 = 0, nhx: i64 = 0, nhy: i64 = 0, set: bool = false }
+
+@derive(bind.Pack)
+pub struct Level {
+    id: LevId = LevId {}, tiles: Vec<Tile> = [], rooms: Vec<Room> = [], doors: Vec<RDoor> = [],
+    stairs: Vec<Stair> = [], traps: Vec<Trap> = [], engr: Vec<Engraving> = [], objs: Vec<Obj> = [], buried: Vec<Obj> = [], mons: Vec<Mon> = [],
+    clouds: Vec<Cloud> = [], bubbles: Vec<Bubble> = [], bubup: bool = false, up_dest: Zone = Zone {}, down_dest: Zone = Zone {}, left_at: i64 = 0, script: str = "",
+    noteleport: bool = false, hardfloor: bool = false, nommap: bool = false, shortsighted: bool = false, maze: bool = false, cavernous: bool = false,
+    arboreal: bool = false, town: bool = false, sokoban: bool = false, graveyard: bool = false, corrmaze: bool = false, nogen: bool = false, nodeath: bool = false,
+    hot: bool = false, cold: bool = false, stormy: bool = false, fumaroles: bool = false, visited: bool = false,
+    has_shop: bool = false, has_vault: bool = false, has_zoo: bool = false, has_court: bool = false, has_morgue: bool = false, has_beehive: bool = false,
+    has_barracks: bool = false, has_temple: bool = false, has_swamp: bool = false, premapped: bool = false, inv_pos: Pos = Pos {}, ice_melt: Vec<Trap> = [], damage: Vec<Damage> = [], guard: Vault = Vault {}, scolded: bool = false, note: str = "", err: str = "",
+}
+
+@derive(bind.Pack)
+pub struct Dungeon { name: str = "", start: i64 = 1, levels: i64 = 0, depth: i64 = 1, entry: i64 = 1, hell: bool = false, maze: bool = false, align: i64 = 0, fill: str = "", reached: i64 = 0 }
+
+@derive(bind.Pack)
+pub struct Special { name: str = "", at: LevId = LevId {}, variant: str = "", align: i64 = 0 }
+
+/// kind: 0 stairs, 1 no way up from the far end, 2 no way down, 3 portal.
+@derive(Copy, bind.Pack)
+pub struct Branch { from: LevId = LevId {}, to: LevId = LevId {}, kind: i64 = 0, up: bool = false }
+
+@derive(Copy, bind.Pack)
+pub struct Rect { lx: i64 = 0, ly: i64 = 0, hx: i64 = 0, hy: i64 = 0 }
+
+/// Where stairs, portals and arrivals may go on a scripted level.
+@derive(bind.Pack)
+pub struct LRegion { kind: i64 = 0, a: Rect = Rect {}, not: Rect = Rect {}, name: str = "" }
+
+/// Scratch space used only while a level is being made.
+@derive(bind.Pack)
+pub struct Build {
+    on: bool = false, rects: Vec<Rect> = [], smeq: Vec<i64> = [], branched: bool = false, themed: bool = false, failed: bool = false,
+    xs: i64 = 1, ys: i64 = 0, xz: i64 = 79, yz: i64 = 21, croom: Vec<i64> = [], broken: Vec<bool> = [], map: Vec<bool> = [],
+    solidify: bool = false, ways: bool = false, flips: i64 = 3, init: bool = false, iced: bool = false, regions: Vec<LRegion> = [],
+    boxes: Vec<Obj> = [], carrier: i64 = 0, nomon: Vec<LRegion> = [], light: i64 = 0, vault: Pos = Pos {},
+}
+
+@derive(Copy, bind.Pack)
+pub struct Skill { level: i64 = 0, max: i64 = 0, practice: i64 = 0 }
+
+@derive(Copy, bind.Pack)
+pub struct Spell { otyp: i64 = 0, level: i64 = 0, know: i64 = 0 }
+
+@derive(bind.Pack)
+pub struct Hero {
+    name: str = "", role: i64 = 0, race: i64 = 0, align: i64 = 0, align0: i64 = 0, female: bool = false, gods: i64 = - 1,
+    x: i64 = 0, y: i64 = 0, x0: i64 = 0, y0: i64 = 0, at: LevId = LevId {},
+    level: i64 = 1, levelmax: i64 = 1, exp: i64 = 0, score: i64 = 0,
+    hp: i64 = 0, hpmax: i64 = 0, en: i64 = 0, enmax: i64 = 0, ac: i64 = 10, hpinc: Vec<i64> = [], eninc: Vec<i64> = [],
+    attr: Vec<i64> = [0, 0, 0, 0, 0, 0], amax: Vec<i64> = [0, 0, 0, 0, 0, 0], abon: Vec<i64> = [0, 0, 0, 0, 0, 0],
+    aexe: Vec<i64> = [0, 0, 0, 0, 0, 0], atemp: Vec<i64> = [0, 0, 0, 0, 0, 0],
+    /// Intrinsics by property: a countdown in the low bits, `FROMOUTSIDE` and friends above it.
+    intr: Vec<i64> = [], extr: Vec<i64> = [],
+    record: i64 = 0, luck: i64 = 0, moreluck: i64 = 0, gangr: i64 = 0, gifts: i64 = 0, prayer: i64 = 300, blessed: i64 = 0,
+    hunger: i64 = 900, hstate: i64 = 1, hitinc: i64 = 0, daminc: i64 = 0, spellprot: i64 = 0, sptime: i64 = 0, spmtime: i64 = 10,
+    trap: i64 = 0, traptype: i64 = 0, stuck: i64 = 0, swallowed: bool = false, swtime: i64 = 0, steed: i64 = 0, gallop: i64 = 0,
+    underwater: bool = false, hidden: bool = false, sickfood: bool = false, sickcause: str = "", moves_left: i64 = 12,
+    poly: i64 = - 1, mh: i64 = 0, mhmax: i64 = 0, mtime: i64 = 0, lycan: i64 = - 1, twoweap: bool = false,
+    skills: Vec<Skill> = [], slots: i64 = 0, advanced: i64 = 0, spells: Vec<Spell> = [],
+    helpless: i64 = 0, helpmsg: str = "", helpwhy: str = "", asleep: bool = false, invulnerable: bool = false, creamed: i64 = 0,
+    amulet: bool = false, bell: bool = false, book: bool = false, menorah: bool = false, questart: bool = false,
+    qcalled: i64 = 0, qmet: bool = false, qgot: bool = false, qexpelled: bool = false, qdone: bool = false, qnem: bool = false, qnemdead: bool = false, qkills: i64 = 0,
+    gehennom: bool = false, invoked: bool = false, demigod: bool = false, udgcnt: i64 = 0, tune: str = "", tuneknown: i64 = 0, vibrated: bool = false, ascended: bool = false,
+    conduct: Vec<i64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], achieve: Vec<i64> = [], deaths: i64 = 0, gold0: i64 = 0, vault: i64 = 0, oracle: i64 = 0, umconf: i64 = 0, tribute: bool = false, pray: Task = Task {}, cleansed: i64 = 0, crowned: i64 = 0, wished: bool = false, qbegun: bool = false, qloc: bool = false, qgoal: i64 = 0, qquest: bool = false, qangry: bool = false, qleadead: bool = false, qready: i64 = 0, qportal: i64 = 0, room: i64 = - 1, shop: i64 = - 1,
+}
+
+/// What is known about one object type in this game.
+@derive(bind.Pack)
+pub struct ObjInfo { desc: i64 = 0, known: bool = false, seen: bool = false, color: i64 = 0, mat: i64 = 0, dir: i64 = 0, prob: i64 = 0, called: str = "" }
+
+@derive(Copy, bind.Pack)
+pub struct Vital { born: i64 = 0, died: i64 = 0, gone: i64 = 0, seen: bool = false }
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Tone { Plain, Good, Bad, Alert, Speech, Dim }
+
+@derive(bind.Pack)
+pub struct Msg { turn: i64 = 0, text: str = "", tone: Tone = .Plain, count: i64 = 1 }
+
+/// Something that takes several turns: eating, digging, putting on armor, reading a book.
+@derive(bind.Pack)
+pub struct Task { kind: i64 = 0, oid: i64 = 0, left: i64 = 0, total: i64 = 0, x: i64 = 0, y: i64 = 0, a: i64 = 0, b: i64 = 0, verb: str = "", text: str = "" }
+
+/// Someone or something on its way to another level.
+@derive(bind.Pack)
+pub struct Migrant { to: LevId = LevId {}, how: i64 = 0, at: Pos = Pos {}, when: i64 = 0, mon: Option<Mon> = .None, obj: Option<Obj> = .None }
+
+@derive(bind.Pack)
+pub struct Options { autopickup: bool = true, pickup_types: str = "$$?!/=\"+", confirm: bool = true, autodig: bool = false, autoopen: bool = true, autoquiver: bool = true, fruit: str = "slime mold", pet: str = "", unicode: bool = true, wizard: bool = false, tutorial: bool = true, motion: bool = true, font: i64 = 0 }
+
+@derive(bind.Pack)
+pub struct Ending { how: i64 = 0, text: str = "", killer: str = "", score: i64 = 0, turn: i64 = 0, depth: i64 = 0, won: bool = false }
+
+@derive(bind.Pack)
+pub struct Game {
+    rng: Vec<u64> = [1, 2, 3, 4], seed: u64 = 0, u: Hero = Hero {}, lvl: Level = Level {}, inv: Vec<Obj> = [],
+    away: Vec<Level> = [], migrants: Vec<Migrant> = [], dgn: Vec<Dungeon> = [], special: Vec<Special> = [], branches: Vec<Branch> = [],
+    info: Vec<ObjInfo> = [], vit: Vec<Vital> = [], arts: Vec<bool> = [],
+    moves: i64 = 1, hmoves: i64 = 0, nextid: i64 = 2, msgs: Vec<Msg> = [], opts: Options = Options {},
+    task: Option<Task> = .None, multi: i64 = 0, run: i64 = 0, force: bool = false, nopick: bool = false, rdx: i64 = 0, rdy: i64 = 0, goal: Pos = Pos {},
+    lastobj: i64 = 0, lastdir: Pos = Pos {}, quiver: i64 = 0, alt: i64 = 0, wep: i64 = 0,
+    oracles: Vec<i64> = [], over: Option<Ending> = .None, moon: i64 = 0, friday: bool = false, night: bool = false, castle_tune: str = "", wizdead: i64 = 0, wizborn: i64 = 0, wizcnt: i64 = 0,
+    lastlet: u8 = 0, warned: i64 = 0, context: i64 = 0, tutorial: i64 = 0, dig: Task = Task {}, stetho: i64 = 0, sell: i64 = 0, wrath: bool = false, leaves: Vec<Leaf> = [], seer: i64 = 20, nextcheck: i64 = 600, resting: bool = false, umoved: bool = false, hint: u8 = 0, hintn: i64 = 0, hdir: i64 = - 1, hpos: Pos = Pos { x: - 1, y: 0 }, trail: Vec<Pos> = [],
+    bld: Build = Build {},
+    /// Working state: worked out again after loading, never relied on across commands.
+    answers: Vec<Answer> = [], answered: u64 = 0, see: Vec<u8> = [], screen: Vec<u32> = [], steps_taken: Vec<Pos> = [], did_move: bool = false, stop: bool = false, vision_stale: bool = true, killer: str = "",
+}
+
+/// How an engraving was made.
+pub const E_DUST: i64 = 1
+pub const E_CUT: i64 = 2
+pub const E_BURN: i64 = 3
+pub const E_MARK: i64 = 4
+pub const E_BLOOD: i64 = 5
+pub const E_HEAD: i64 = 6
+
+/// What the hero has done that some would rather not: indexes into `Hero.conduct`.
+pub const C_KILL: u64 = 1
+pub const C_WEAPON: u64 = 2
+pub const C_MEAT: u64 = 3
+pub const C_ANIMAL: u64 = 4
+pub const C_FOOD: u64 = 5
+pub const C_PRAY: u64 = 6
+pub const C_READ: u64 = 7
+pub const C_POLYPILE: u64 = 8
+pub const C_POLYSELF: u64 = 9
+pub const C_WISH: u64 = 10
+pub const C_WISHART: u64 = 11
+pub const C_ELBERETH: u64 = 12
+pub const C_SOKO: u64 = 13
+pub const C_PET: u64 = 14
+pub const C_GENOCIDE: u64 = 15

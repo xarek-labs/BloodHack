@@ -1,0 +1,102 @@
+/// Tests that drive the whole program without a screen. 2026-12-28; see LICENSE.
+namespace face
+
+fn fresh(w: i64, h: i64) -> App { let a = App { seed: 11, w, h, today: "2026-12-28" }; a.start(); a.draw(); a }
+
+test "a game starts from the title with a few keys" {
+    let a = fresh(100, 30)
+    assert a.show().contains("New game")
+    a.script("n~nMira~n")
+    assert a.show().contains("Mira")
+    a.key(K_END, 0)
+    a.script("~n")
+    assert a.page == .Play
+    assert a.show().contains("Welcome to the Mazes of Menace")
+    a.script("~e")
+    assert a.show().contains("Hello Mira")
+}
+
+test "a saved game goes on where it stopped" {
+    let a = fresh(120, 40)
+    a.script("n")
+    a.key(K_END, 0)
+    a.script("~n~essss~t~t~t")
+    a.keep()
+    let turn = a.s.base.moves
+    let b = App { seed: 12, w: 120, h: 40 }
+    let last: str = ""
+    let bytes: Vec<u8> = []
+    for e in a.effects { if e is .Store { key, bytes: v } { if key.starts_with("save-") { last = key.clone(); bytes = v.clone() } } }
+    b.give(last, bytes)
+    assert b.saves.len() == 1
+    b.start()
+    b.load(last)
+    assert b.page == .Play
+    let (x, y): (Vec<u8>, Vec<u8>) = ([], [])
+    a.s.base.pack(mut x.items)
+    b.s.base.pack(mut y.items)
+    assert b.s.base.moves == turn
+    assert x == y
+}
+
+test "damaged and foreign files are refused" {
+    let a = fresh(80, 24)
+    a.script("n")
+    a.key(K_END, 0)
+    a.script("~n~e")
+    a.keep()
+    let good: Vec<u8> = []
+    for e in a.effects { if e is .Store { key, bytes } { if key.starts_with("save-") { good = bytes.clone() } } }
+    assert good.len() > 100
+    let whole: Option<nh.Game> = try save_game(good)
+    assert whole is .Some(_)
+    // Cut short, or with bytes changed, it either fails cleanly or loads; it never stops the program.
+    for n in [0u64, 1, 5, 12, 13, 40, 200, good.len() - 1] { let part: Vec<u8> = good[0..n].to_vec(); let r: Option<nh.Game> = try save_game(part); assert r is .None }
+    for i in 0..60u64 { let bad = good.clone(); let at = i * 7919 % bad.len(); bad[at] = bad[at] ^ 0x55; let _: Option<nh.Game> = try save_game(bad); }
+    let b = fresh(80, 24)
+    b.bring([1, 2, 3])
+    b.draw()
+    assert b.show().contains("not a saved game")
+    // The heading is whole but the game after it is not.
+    let c = fresh(80, 24)
+    c.bring(good[0..good.len() - 1])
+    assert c.saves.len() == 0
+}
+
+test "a game brought in from a file is the one Enter goes on with" {
+    let a = fresh(100, 30)
+    a.script("n~nMira~n")
+    a.key(K_END, 0)
+    a.script("~n~ess")
+    a.keep()
+    let file: Vec<u8> = []
+    for e in a.effects { if e is .Store { key, bytes } { if key.starts_with("save-") { file = bytes.clone() } } }
+    let b = fresh(100, 30)
+    // Later games are here already.
+    for i in 0..4i64 { b.saves.push(Slot { key: "x$i", name: "Other", order: 50 + i }) }
+    b.key(K_END, 0)
+    b.bring(file)
+    b.draw()
+    b.script("~n")
+    assert b.page == .Play
+    assert b.show().contains("Mira")
+}
+
+test "the calendar" {
+    let a = App {}
+    a.clock(2026, 11, 13, 12)
+    assert a.friday && !a.night
+    a.clock(2026, 12, 13, 23)
+    assert !a.friday && a.night
+    a.clock(2026, 3, 13, 4)
+    assert a.friday && a.night
+    // Full on 3 January 2026, new on the 18th.
+    a.clock(2026, 1, 3, 12)
+    assert a.moon == 4
+    a.clock(2026, 1, 18, 12)
+    assert a.moon == 0
+}
+
+test "random keys never break the program or a saved game" {
+    for i in 0..12u64 { let r = ui_game(900 + i, 600, false); assert r.starts_with("ok") }
+}

@@ -1,0 +1,56 @@
+/// What the page calls. A handle stands for the whole program between calls.
+/// 2026-12-28; see LICENSE.
+namespace web
+
+fn with(h: u64, f: (mut face.App) -> i64) -> i64 { let r: Option<i64> = std.hot.try_with_box_mut<face.App, i64>(h) { mut a => f(mut a) }; r ?? - 1 }
+
+@export("bh_new") pub fn bh_new(seed: u64) -> u64 { std.hot.box_new(face.App { seed }) }
+@export("bh_clock") pub fn bh_clock(h: u64, y: i32, m: i32, d: i32, hour: i32) -> i32 { with(h, { mut a => a.clock(y.to_i64(), m.to_i64(), d.to_i64(), hour.to_i64()); 0 }).to_i32() }
+@export("bh_give") pub fn bh_give(h: u64, key: [u8], bytes: [u8]) -> i32 { let s: str = std.text.from_utf8_lossy(key); with(h, { mut a => a.give(s, bytes); 0 }).to_i32() }
+@export("bh_bring") pub fn bh_bring(h: u64, bytes: [u8]) -> i32 { with(h, { mut a => a.bring(bytes); 0 }).to_i32() }
+@export("bh_start") pub fn bh_start(h: u64) -> i32 { with(h, { mut a => a.start(); 0 }).to_i32() }
+@export("bh_size") pub fn bh_size(h: u64, w: i32, t: i32, touch: u32) -> i32 { with(h, { mut a => a.w = w.to_i64(); a.h = t.to_i64(); a.touch = touch != 0; 0 }).to_i32() }
+@export("bh_key") pub fn bh_key(h: u64, code: u32, mods: u32) -> i32 { with(h, { mut a => a.key(code, mods); 0 }).to_i32() }
+@export("bh_click") pub fn bh_click(h: u64, x: i32, y: i32, right: u32) -> i32 { with(h, { mut a => a.click(x.to_i64(), y.to_i64(), right != 0); 0 }).to_i32() }
+@export("bh_point") pub fn bh_point(h: u64, x: i32, y: i32) -> i32 { with(h, { mut a => a.point(x.to_i64(), y.to_i64()); 0 }).to_i32() }
+@export("bh_wheel") pub fn bh_wheel(h: u64, n: i32) -> i32 { with(h, { mut a => a.wheel(n.to_i64()); 0 }).to_i32() }
+@export("bh_swipe") pub fn bh_swipe(h: u64, x: i32, y: i32) -> i32 { with(h, { mut a => a.swipe(x.to_i64(), y.to_i64()); 0 }).to_i32() }
+@export("bh_keep") pub fn bh_keep(h: u64) -> i32 { with(h, { mut a => a.keep(); 0 }).to_i32() }
+/// Draws into `dst`: three numbers a cell. Gives the cursor's cell, or -1.
+@export("bh_draw") pub fn bh_draw(h: u64, mut dst: [u32]) -> i32 {
+    with(h, { mut a =>
+        a.draw()
+        let n = std.num.min(a.grid.cells.len(), dst.len() / 3)
+        for i in 0..n { let c = a.grid.cells[i]; dst[i * 3] = c.ch; dst[i * 3 + 1] = c.fg; dst[i * 3 + 2] = c.bg }
+        if a.grid.cx >= 0 { a.grid.cy * a.grid.w + a.grid.cx } else { - 1 }
+    }).to_i32()
+}
+/// Whether typed letters are text now.
+@export("bh_typing") pub fn bh_typing(h: u64) -> i32 { with(h, { mut a => if a.typing() { 1 } else { 0 } }).to_i32() }
+@export("bh_spoken") pub fn bh_spoken(h: u64, mut dst: [u8]) -> i32 { with(h, { mut a => let s = a.spoken(); let n = std.num.min(s.len(), dst.len()); for i in 0..n { dst[i] = s.byte(i) }; n.to_i64() }).to_i32() }
+/// How big the first waiting effect is, or 0. It is a kind, the length of its name, the name, and
+/// what it holds.
+@export("bh_waiting") pub fn bh_waiting(h: u64) -> i32 { with(h, { mut a => if a.effects.len() == 0 { 0 } else { pack_effect(a.effects[0]).len().to_i64() } }).to_i32() }
+@export("bh_effect") pub fn bh_effect(h: u64, mut dst: [u8]) -> i32 {
+    with(h, { mut a =>
+        if a.effects.len() == 0 { return 0 }
+        let v = pack_effect(a.effects[0])
+        let n = std.num.min(v.len(), dst.len())
+        for i in 0..n { dst[i] = v[i] }
+        let _ = a.effects.remove(0) ?? face.Effect.Quit
+        n.to_i64()
+    }).to_i32()
+}
+fn pack_effect(e: face.Effect) -> Vec<u8> {
+    let v: Vec<u8> = []
+    match e {
+        .Store { key, bytes } => { head(mut v, 1, key); for b in bytes { v.push(b) } }
+        .Remove { key } => head(mut v, 2, key),
+        .Quit => head(mut v, 3, ""),
+        .Export { name, bytes } => { head(mut v, 4, name); for b in bytes { v.push(b) } }
+        .Import => head(mut v, 5, ""),
+        .Zoom { step } => head(mut v, if step > 0 { 6 } else { 7 }, ""),
+    }
+    v
+}
+fn head(mut v: Vec<u8>, kind: u8, s: str) { v.push(kind); v.push(s.len().to_u8()); for i in 0..s.len() { v.push(s.byte(i)) } }

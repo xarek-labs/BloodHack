@@ -1,0 +1,278 @@
+/// The hero's condition: properties, attributes, armor class, carrying capacity.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+pub const TIMEOUT: i64 = 0x00FFFFFF
+pub const FROM_EXPER: i64 = 0x01000000
+pub const FROM_RACE: i64 = 0x02000000
+pub const FROM_OUTSIDE: i64 = 0x04000000
+pub const FROM_FORM: i64 = 0x08000000
+pub const INTRINSIC: i64 = 0x07000000
+
+pub fn Game.prop(g: Game, p: i64) -> bool { g.u.intr[p.to_u64()] != 0 || g.u.extr[p.to_u64()] != 0 }
+pub fn Game.timeout(g: Game, p: i64) -> i64 { g.u.intr[p.to_u64()] & TIMEOUT }
+pub fn Game.innate(g: Game, p: i64) -> bool { g.u.intr[p.to_u64()] & INTRINSIC != 0 }
+pub fn Game.set_timeout(mut g: Game, p: i64, n: i64) { let i = p.to_u64(); g.u.intr[i] = (g.u.intr[i] & ~TIMEOUT) | clamp(n, 0, TIMEOUT) }
+pub fn Game.add_timeout(mut g: Game, p: i64, n: i64) { let t = g.timeout(p) + n; g.set_timeout(p, t) }
+pub fn Game.grant(mut g: Game, p: i64, src: i64) { let i = p.to_u64(); g.u.intr[i] |= src }
+pub fn Game.revoke(mut g: Game, p: i64, src: i64) { let i = p.to_u64(); g.u.intr[i] &= ~src }
+
+pub fn Game.poly(g: Game) -> bool { g.u.poly >= 0 }
+/// The hero's current body: a role's human form, or whatever they were turned into.
+pub fn Game.form(g: Game) -> i64 { if g.u.poly >= 0 { g.u.poly } else { g.role().mnum } }
+pub fn Game.body(g: Game) -> data.MonType { mt(g.form()) }
+
+pub fn Game.blind(g: Game) -> bool {
+    if g.timeout(k.BLINDED) > 0 || g.u.creamed > 0 { return true }
+    if g.poly() && has(g.body().f1, k.M1_NOEYES) { return true }
+    g.u.extr[k.BLINDED.to_u64()] != 0 && !g.carries_art(k.ART_EYES_OF_THE_OVERWORLD, true)
+}
+pub fn Game.deaf(g: Game) -> bool { g.prop(k.DEAF) }
+pub fn Game.hallu(g: Game) -> bool { g.timeout(k.HALLUC) > 0 && !g.prop(k.HALLUC_RES) }
+pub fn Game.confused(g: Game) -> bool { g.prop(k.CONFUSION) }
+pub fn Game.stunned(g: Game) -> bool { g.prop(k.STUNNED) }
+pub fn Game.levitating(g: Game) -> bool { g.prop(k.LEVITATION) || (g.poly() && has(g.body().f1, k.M1_FLY) && g.form() == k.PM_FLOATING_EYE) }
+pub fn Game.flying(g: Game) -> bool { !g.levitating() && (g.prop(k.FLYING) || (g.poly() && has(g.body().f1, k.M1_FLY))) }
+/// Walls of water and lava reach to the ceiling: nobody floats or flies inside one.
+pub fn Game.airborne(g: Game) -> bool { if g.lvl.tiles.len() > 0 && isok(g.u.x, g.u.y) { let t = g.typ(g.u.x, g.u.y); if t == k.WATER || t == k.LAVAWALL { return false } }; g.levitating() || g.flying() }
+pub fn Game.sees_invis(g: Game) -> bool { g.prop(k.SEE_INVIS) || (g.poly() && has(g.body().f1, k.M1_SEE_INVIS)) }
+pub fn Game.invisible(g: Game) -> bool { g.prop(k.INVIS) && !(g.worn_type(k.W_ARMC) == k.MUMMY_WRAPPING) }
+pub fn Game.telepathic(g: Game) -> bool { g.prop(k.TELEPAT) }
+pub fn Game.resists(g: Game, p: i64) -> bool {
+    if g.prop(p) { return true }
+    g.poly() && p <= k.STONE_RES && has(g.body().res, 1 << (p - 1))
+}
+pub fn Game.reflects(g: Game) -> bool { g.prop(k.REFLECTING) }
+pub fn Game.free_action(g: Game) -> bool { g.prop(k.FREE_ACTION) }
+pub fn Game.helpless(g: Game) -> bool { g.u.helpless > 0 }
+pub fn Game.in_water(g: Game) -> bool { g.u.underwater }
+
+// ---- worn things ------------------------------------------------------------------------
+
+pub const W_ARMOR: i64 = 0x7F
+/// Index in the pack of what is worn or held in a slot.
+pub fn Game.worn_i(g: Game, mask: i64) -> Option<u64> {
+    for i in 0..g.inv.len() { if g.inv[i].worn & mask != 0 { return .Some(i) } }
+    .None
+}
+pub fn Game.wears(g: Game, mask: i64) -> bool { g.worn_i(mask) is .Some(_) }
+/// Type of what is worn or held in a slot, or 0.
+pub fn Game.worn_type(g: Game, mask: i64) -> i64 { if g.worn_i(mask) is .Some(i) { g.inv[i].otyp } else { 0 } }
+pub fn Game.wields_art(g: Game, a: i64) -> bool { if g.worn_i(k.W_WEP) is .Some(i) { g.inv[i].art == a } else { false } }
+pub fn Game.carries_art(g: Game, a: i64, worn: bool) -> bool {
+    for o in g.inv { if o.art == a && (!worn || o.worn != 0) { return true } }
+    false
+}
+pub fn arm_bonus(o: Obj) -> i64 { o.t().oc1 + o.spe - min(max(o.ero, o.ero2), o.t().oc1) }
+
+/// Works out everything that depends on what is worn or carried. Call it after any change to the pack.
+pub fn Game.update_worn(mut g: Game) {
+    let ex: Vec<i64> = Vec.filled<i64>(k.LAST_PROP.to_u64() + 1, 0)
+    let ac = g.body().ac
+    let luckb: i64 = 0
+    let luckc: i64 = 0
+    g.u.hitinc = 0
+    g.u.daminc = 0
+    for i in 0..6u64 { g.u.abon[i] = 0 }
+    g.u.amulet = false; g.u.bell = false; g.u.book = false; g.u.menorah = false; g.u.questart = false
+    for i in 0..g.inv.len() {
+        let t = g.inv[i].t()
+        let w = g.inv[i].worn
+        let otyp = g.inv[i].otyp
+        let spe = g.inv[i].spe
+        let on = w & ~(k.W_WEP | k.W_SWAPWEP | k.W_QUIVER) != 0
+        if on && t.prop > 0 { ex[t.prop.to_u64()] |= w }
+        if on && t.cls == k.ARMOR_CLASS { ac -= arm_bonus(g.inv[i]) }
+        if on {
+            match otyp {
+                k.RIN_PROTECTION => ac -= spe,
+                k.AMULET_OF_GUARDING => ac -= 2,
+                k.RIN_GAIN_STRENGTH => g.u.abon[k.A_STR.to_u64()] += spe,
+                k.RIN_GAIN_CONSTITUTION => g.u.abon[k.A_CON.to_u64()] += spe,
+                k.RIN_ADORNMENT => g.u.abon[k.A_CHA.to_u64()] += spe,
+                k.GAUNTLETS_OF_DEXTERITY => g.u.abon[k.A_DEX.to_u64()] += spe,
+                k.HELM_OF_BRILLIANCE => { g.u.abon[k.A_INT.to_u64()] += spe; g.u.abon[k.A_WIS.to_u64()] += spe },
+                k.RIN_INCREASE_ACCURACY => g.u.hitinc += spe,
+                k.RIN_INCREASE_DAMAGE => g.u.daminc += spe,
+                k.CORNUTHAUM => g.u.abon[k.A_CHA.to_u64()] += if g.is_role(k.PM_WIZARD) { 1 } else { - 1 },
+                k.BLINDFOLD | k.TOWEL => ex[k.BLINDED.to_u64()] |= w,
+                k.ALCHEMY_SMOCK => ex[k.ACID_RES.to_u64()] |= w,
+                k.BLUE_DRAGON_SCALES | k.BLUE_DRAGON_SCALE_MAIL => ex[k.FAST.to_u64()] |= w,
+                k.GREEN_DRAGON_SCALES | k.GREEN_DRAGON_SCALE_MAIL => ex[k.SICK_RES.to_u64()] |= w,
+                k.RED_DRAGON_SCALES | k.RED_DRAGON_SCALE_MAIL => ex[k.INFRAVISION.to_u64()] |= w,
+                k.GOLD_DRAGON_SCALES | k.GOLD_DRAGON_SCALE_MAIL => ex[k.HALLUC_RES.to_u64()] |= w,
+                k.ORANGE_DRAGON_SCALES | k.ORANGE_DRAGON_SCALE_MAIL => ex[k.FREE_ACTION.to_u64()] |= w,
+                k.BLACK_DRAGON_SCALES | k.BLACK_DRAGON_SCALE_MAIL => ex[k.DRAIN_RES.to_u64()] |= w,
+                k.YELLOW_DRAGON_SCALES | k.YELLOW_DRAGON_SCALE_MAIL => ex[k.STONE_RES.to_u64()] |= w,
+                k.WHITE_DRAGON_SCALES | k.WHITE_DRAGON_SCALE_MAIL => ex[k.SLOW_DIGESTION.to_u64()] |= w,
+                _ => (),
+            }
+        }
+        if g.inv[i].art > 0 {
+            let a = arti(g.inv[i].art)
+            let held = w & ~(k.W_SWAPWEP | k.W_QUIVER) != 0
+            let bits = a.cspfx | (if held { a.spfx } else { 0 })
+            for (bit, p) in [(k.SPFX_SEARCH, k.SEARCHING), (k.SPFX_HALRES, k.HALLUC_RES), (k.SPFX_ESP, k.TELEPAT), (k.SPFX_STLTH, k.STEALTH), (k.SPFX_REGEN, k.REGENERATION), (k.SPFX_EREGEN, k.ENERGY_REGENERATION), (k.SPFX_HSPDAM, k.HALF_SPDAM), (k.SPFX_HPHDAM, k.HALF_PHDAM), (k.SPFX_TCTRL, k.TELEPORT_CONTROL), (k.SPFX_WARN, k.WARNING), (k.SPFX_REFLECT, k.REFLECTING), (k.SPFX_XRAY, k.SEE_INVIS)] {
+                if has(bits, bit) { ex[p.to_u64()] |= k.W_ART }
+            }
+            for (ad, live) in [(a.defn.ad, held), (a.cary.ad, true)] {
+                if live {
+                    let p: i64 = match ad { k.AD_FIRE => k.FIRE_RES, k.AD_COLD => k.COLD_RES, k.AD_ELEC => k.SHOCK_RES, k.AD_MAGM => k.ANTIMAGIC, k.AD_DISN => k.DISINT_RES, k.AD_DRST => k.POISON_RES, k.AD_DRLI => k.DRAIN_RES, k.AD_SLEE => k.SLEEP_RES, _ => 0 }
+                    if p > 0 { ex[p.to_u64()] |= k.W_ART }
+                }
+            }
+            if has(bits, k.SPFX_LUCK) { if g.inv[i].cursed { luckc += 1 } else { luckb += 1 } }
+            if g.inv[i].art == g.role().arti { g.u.questart = true }
+        }
+        match otyp {
+            k.LUCKSTONE => if g.inv[i].cursed { luckc += 1 } else { luckb += 1 },
+            k.AMULET_OF_YENDOR => g.u.amulet = true,
+            k.BELL_OF_OPENING => g.u.bell = true,
+            k.SPE_BOOK_OF_THE_DEAD => g.u.book = true,
+            k.CANDELABRUM_OF_INVOCATION => g.u.menorah = true,
+            _ => (),
+        }
+    }
+    g.u.moreluck = if luckb == 0 && luckc == 0 { 0 } else if luckb >= luckc { 3 } else { - 3 }
+    if g.innate(k.PROTECTION) { ac -= g.u.blessed }
+    ac -= g.u.spellprot
+    g.u.ac = clamp(ac, - 99, 99)
+    g.u.extr = ex
+    g.vision_stale = true
+}
+
+/// Magic cancellation: how well armor stops special attacks, 0 to 3.
+pub fn Game.magic_cancel(g: Game) -> i64 {
+    let mc: i64 = 0
+    for o in g.inv { if o.worn & W_ARMOR != 0 && o.cls == k.ARMOR_CLASS { mc = max(mc, o.t().oc2) } }
+    if g.worn_type(k.W_AMUL) == k.AMULET_OF_GUARDING { mc += 2 }
+    else if g.prop(k.PROTECTION) && mc < 3 { mc += 1 }
+    else if g.u.spellprot > 0 && mc < 1 { mc = 1 }
+    min(mc, 3)
+}
+
+// ---- attributes -------------------------------------------------------------------------
+
+/// Current value. Strength runs 3..18, then 19..118 for 18/01..18/100, then 119..125 for 19..25.
+pub fn Game.acurr(g: Game, a: i64) -> i64 {
+    let i = a.to_u64()
+    let t = g.u.abon[i] + g.u.atemp[i] + g.u.attr[i]
+    if a == k.A_STR {
+        if t >= 125 || g.worn_type(k.W_ARMG) == k.GAUNTLETS_OF_POWER { return 125 }
+        return max(t, 3)
+    }
+    if a == k.A_CON && g.wields_art(k.ART_OGRESMASHER) { return 25 }
+    if (a == k.A_INT || a == k.A_WIS) && g.worn_type(k.W_ARMH) == k.DUNCE_CAP { return 6 }
+    if a == k.A_CHA && t < 18 && g.body().sym == k.S_NYMPH { return 18 }
+    clamp(t, 3, 25)
+}
+/// Strength squeezed into 3..25.
+pub fn Game.str25(g: Game) -> i64 {
+    let s = g.acurr(k.A_STR)
+    if s <= 18 { max(s, 3) } else if s <= 121 { 19 + s / 50 } else { min(s, 125) - 100 }
+}
+pub fn str_text(s: i64) -> str {
+    if s <= 18 { "$s" } else if s > 118 { "${s - 100}" } else if s == 118 { "18/**" } else if s < 28 { "18/0${s - 18}" } else { "18/${s - 18}" }
+}
+pub const ATTR_NAMES: [str; 6] = ["strong", "smart", "wise", "agile", "tough", "charismatic"]
+pub const ATTR_LOSS: [str; 6] = ["weak", "stupid", "foolish", "clumsy", "fragile", "repulsive"]
+
+/// Changes a base attribute. Returns whether anything changed.
+pub fn Game.adjattr(mut g: Game, a: i64, inc: i64, quiet: bool) -> bool {
+    if inc == 0 || g.prop(k.FIXED_ABIL) { return false }
+    if (a == k.A_INT || a == k.A_WIS) && g.worn_type(k.W_ARMH) == k.DUNCE_CAP {
+        if !quiet { g.pline("Your cap constricts briefly, then relaxes again.") }
+        return false
+    }
+    let i = a.to_u64()
+    let old = g.u.attr[i]
+    let hi = g.race().max[i]
+    if inc > 0 {
+        let v = old + inc
+        if v > g.u.amax[i] { g.u.amax[i] = min(v, max(hi, g.u.amax[i])) }
+        g.u.attr[i] = min(v, g.u.amax[i])
+    } else {
+        g.u.attr[i] = max(old + inc, 3)
+        if old + inc < 3 { g.u.amax[i] = max(g.u.amax[i] + old + inc - 3, 3) }
+    }
+    let changed = g.u.attr[i] != old
+    if !quiet {
+        if changed {
+            let word = if inc > 0 { ATTR_NAMES[i].clone() } else { ATTR_LOSS[i].clone() }
+            let very = if inc.abs() > 1 { "very " } else { "" }
+            g.say(if inc > 0 { .Good } else { .Bad }, "You feel $very$word!")
+        } else { g.pline(if inc > 0 { "You're already as ${ATTR_NAMES[i]} as you can get." } else { "You're already as ${ATTR_LOSS[i]} as you can get." }) }
+    }
+    if changed && a == k.A_CON { g.update_worn() }
+    changed
+}
+/// Uses or abuses an attribute; it tells over time.
+pub fn Game.exercise(mut g: Game, a: i64, good: bool) {
+    if a == k.A_INT || a == k.A_CHA || g.poly() && a != k.A_WIS { return }
+    let i = a.to_u64()
+    if g.u.aexe[i].abs() < 50 {
+        let r = if good { if g.rn2(19) > g.acurr(a) { 1 } else { 0 } } else { - g.rn2(2) }
+        g.u.aexe[i] += r
+    }
+}
+
+// ---- weight -----------------------------------------------------------------------------
+
+pub fn Game.weight_cap(g: Game) -> i64 {
+    let c = 25 * (g.str25() + g.acurr(k.A_CON)) + 50
+    if g.poly() {
+        let b = g.body()
+        if b.sym == k.S_NYMPH { c = 1000 }
+        else if b.wt == 0 { c = c * b.siz / 2 }
+        else if !has(b.f2, k.M2_STRONG) || b.wt > 1450 { c = c * b.wt / 1450 }
+    }
+    if g.levitating() || g.at_air() || g.u.steed != 0 { return 1000 }
+    c = min(c, 1000)
+    if !g.flying() && g.prop(k.WOUNDED_LEGS) { c -= 100 }
+    max(c, 1)
+}
+pub fn Game.carried(g: Game) -> i64 {
+    let w: i64 = 0
+    for o in g.inv { w += if o.cls == k.COIN_CLASS { (o.quan + 50) / 100 } else { o.weight() } }
+    w
+}
+/// 0 free, 1 burdened, 2 stressed, 3 strained, 4 overtaxed, 5 overloaded.
+pub fn Game.burden_with(g: Game, extra: i64) -> i64 {
+    let c = g.weight_cap()
+    let over = g.carried() + extra - c
+    if over <= 0 { return 0 }
+    if c <= 1 { return 5 }
+    min(over * 2 / c + 1, 5)
+}
+pub fn Game.burden(g: Game) -> i64 { g.burden_with(0) }
+pub const BURDENS: [str; 6] = ["", "Burdened", "Stressed", "Strained", "Overtaxed", "Overloaded"]
+
+// ---- hero words -------------------------------------------------------------------------
+
+pub fn rank_index(lev: i64) -> i64 { if lev <= 2 { 0 } else if lev <= 30 { (lev + 2) / 4 } else { 8 } }
+pub fn Game.rank(g: Game) -> str { g.rank_at(g.u.level) }
+pub fn Game.rank_at(g: Game, lev: i64) -> str {
+    let r = g.role()
+    let i = min(rank_index(lev), 8).to_u64()
+    if g.u.female && r.ranks_f[i].len() > 0 { r.ranks_f[i].clone() } else { r.ranks[i].clone() }
+}
+pub fn Game.role_name(g: Game) -> str { let r = g.role(); if g.u.female && r.name_f.len() > 0 { r.name_f.clone() } else { r.name.clone() } }
+pub fn align_word(a: i64) -> str { if a == k.A_NONE { "unaligned" } else if a > 0 { "lawful" } else if a < 0 { "chaotic" } else { "neutral" } }
+pub fn Game.god(g: Game, a: i64) -> str {
+    let r = if g.u.gods >= 0 { data.ROLES[g.u.gods.to_u64()].clone() } else { g.role() }
+    if a == k.A_NONE { return "Moloch" }
+    let s = if a > 0 { r.lgod.clone() } else if a < 0 { r.cgod.clone() } else { r.ngod.clone() }
+    if s.starts_with("_") { let v: view str = s[1..]; v.to_owned() } else { s }
+}
+pub fn Game.my_god(g: Game) -> str { g.god(g.u.align) }
+/// A body part of the hero's present form.
+pub fn Game.part(g: Game, what: str) -> str {
+    if !g.poly() { return what.clone() }
+    let b = g.body()
+    let animal = has(b.f1, k.M1_ANIMAL)
+    if what == "hand" { return if has(b.f1, k.M1_NOHANDS) { if animal { "paw" } else { "side" } } else { "hand" } }
+    if what == "foot" { return if has(b.f1, k.M1_NOLIMBS) { "underside" } else if animal { "paw" } else { "foot" } }
+    if what == "head" && has(b.f1, k.M1_NOHEAD) { return "body" }
+    what.clone()
+}
+pub const HUNGER_WORDS: [str; 7] = ["Satiated", "", "Hungry", "Weak", "Fainting", "Fainted", "Starved"]

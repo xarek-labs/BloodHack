@@ -1,0 +1,218 @@
+/// What the hero sees, remembers and senses.
+/// A glyph is `kind << 16 | index`; the shared screen code turns it into a character and a color.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+pub const G_SYM: u32 = 1
+pub const G_OBJ: u32 = 2
+pub const G_MON: u32 = 3
+pub const G_STATUE: u32 = 4
+pub const G_CORPSE: u32 = 5
+pub const G_WARN: u32 = 6
+pub const G_PET: u32 = 7
+pub const G_SENSED: u32 = 8
+pub const G_ALTAR: u32 = 9
+pub const G_TAIL: u32 = 10
+pub const G_HERO: u32 = 11
+pub const G_UNSEEN: u32 = 12
+pub const G_PEACE: u32 = 13
+pub fn glyph(kind: u32, i: i64) -> u32 { kind << 16u32 | i.to_u32() }
+pub fn gkind(x: u32) -> u32 { x >> 16u32 }
+pub fn gidx(x: u32) -> i64 { (x & 0xFFFF).to_i64() }
+
+const SEE_LINE: u8 = 1
+const SEE_NOW: u8 = 2
+const SEE_LAMP: u8 = 4
+
+pub fn Game.cansee(g: Game, x: i64, y: i64) -> bool { isok(x, y) && g.see.len() > 0 && g.see[tix(x, y)] & SEE_NOW != 0 }
+pub fn Game.couldsee(g: Game, x: i64, y: i64) -> bool { isok(x, y) && g.see.len() > 0 && g.see[tix(x, y)] & SEE_LINE != 0 }
+
+/// Whether light and sight stop at a square.
+pub fn Game.blocks(g: Game, x: i64, y: i64) -> bool {
+    let i = tix(x, y)
+    let t = g.lvl.tiles[i].typ.to_i64()
+    if t < k.POOL || t == k.CLOUD || t == k.LAVAWALL { return true }
+    if t == k.WATER || t == k.MOAT && g.u.underwater { return !g.u.underwater || t == k.WATER }
+    if t == k.DOOR && g.lvl.tiles[i].flags.to_i64() & (k.D_CLOSED | k.D_LOCKED) != 0 { return true }
+    false
+}
+fn Game.block_map(g: Game) -> Vec<bool> {
+    let b: Vec<bool> = Vec.filled<bool>((COLNO * ROWNO).to_u64(), true)
+    for y in 0..ROWNO { for x in 1..COLNO { b[tix(x, y)] = g.blocks(x, y) } }
+    for o in g.lvl.objs { if o.otyp == k.BOULDER && isok(o.x, o.y) { b[tix(o.x, o.y)] = true } }
+    for c in g.lvl.clouds { for p in c.cells { if isok(p.x, p.y) { b[tix(p.x, p.y)] = true } } }
+    for m in g.lvl.mons { if (m.ap == 2 && m.appear == k.BOULDER || m.ap == 1 && (m.appear == k.S_hcdoor || m.appear == k.S_vcdoor)) && !g.prop(k.PROT_FROM_SHAPE_CHANGERS) && isok(m.x, m.y) { b[tix(m.x, m.y)] = true } }
+    b
+}
+/// A straight line with nothing in the way; the ends do not count.
+fn line_clear(b: Vec<bool>, x0: i64, y0: i64, x1: i64, y1: i64) -> bool {
+    let (ax, ay) = ((x1 - x0).abs(), (y1 - y0).abs())
+    let (sx, sy) = (sgn(x1 - x0), sgn(y1 - y0))
+    let (x, y) = (x0, y0)
+    let e = if ax > ay { 2 * ay - ax } else { 2 * ax - ay }
+    for _ in 1..max(ax, ay) {
+        if ax > ay { if e >= 0 { y += sy; e -= 2 * ax }; e += 2 * ay; x += sx } else { if e >= 0 { x += sx; e -= 2 * ay }; e += 2 * ax; y += sy }
+        if b[tix(x, y)] { return false }
+    }
+    true
+}
+/// Nothing solid between two squares, whoever is looking.
+pub fn Game.clear_path(g: Game, x0: i64, y0: i64, x1: i64, y1: i64) -> bool {
+    let (ax, ay) = ((x1 - x0).abs(), (y1 - y0).abs())
+    let (sx, sy) = (sgn(x1 - x0), sgn(y1 - y0))
+    let (x, y) = (x0, y0)
+    let e = if ax > ay { 2 * ay - ax } else { 2 * ax - ay }
+    for _ in 1..max(ax, ay) {
+        if ax > ay { if e >= 0 { y += sy; e -= 2 * ax }; e += 2 * ay; x += sx } else { if e >= 0 { x += sx; e -= 2 * ay }; e += 2 * ax; y += sy }
+        if !isok(x, y) || g.blocks(x, y) || g.boulder_at(x, y) { return false }
+    }
+    true
+}
+
+pub fn Obj.light(o: Obj) -> i64 {
+    if !o.lit { return 0 }
+    if o.is_candle() || o.otyp == k.CANDELABRUM_OF_INVOCATION { let n = if o.otyp == k.CANDELABRUM_OF_INVOCATION { o.spe } else { o.quan }; return if n < 7 { 2 } else if n < 49 { 3 } else { 4 } }
+    if o.art > 0 || o.otyp == k.GOLD_DRAGON_SCALE_MAIL || o.otyp == k.GOLD_DRAGON_SCALES { return if o.blessed { 3 } else if o.cursed { 1 } else { 2 } }
+    3
+}
+/// Works out which squares are in line of sight and which are lit well enough to see.
+pub fn Game.look_around(mut g: Game) {
+    g.vision_stale = false
+    let n = (COLNO * ROWNO).to_u64()
+    let s: Vec<u8> = Vec.filled<u8>(n, 0)
+    if g.lvl.tiles.len() < n { g.see = s; return }
+    let (ux, uy) = (g.u.x, g.u.y)
+    if !isok(ux, uy) { g.see = s; return }
+    s[tix(ux, uy)] = SEE_LINE | SEE_NOW
+    if g.u.swallowed { g.see = s; return }
+    let b = g.block_map()
+    let far: i64 = if g.u.underwater { 1 } else { 100 }
+    for y in 0..ROWNO { for x in 1..COLNO { if distmin(x, y, ux, uy) <= far && !b[tix(x, y)] && line_clear(b, ux, uy, x, y) { s[tix(x, y)] |= SEE_LINE } } }
+    // Walls show when the floor beside them, on the hero's side, does.
+    for y in 0..ROWNO { for x in 1..COLNO {
+        if !b[tix(x, y)] || distmin(x, y, ux, uy) > far { continue }
+        let (sx, sy) = (sgn(ux - x), sgn(uy - y))
+        let seen = next2(x, y, ux, uy) || line_clear(b, ux, uy, x, y)
+        for (ex, ey) in [(sx, sy), (sx, 0i64), (0i64, sy)] { let (a, c) = (x + ex, y + ey); if (ex != 0 || ey != 0) && isok(a, c) && !b[tix(a, c)] && s[tix(a, c)] & SEE_LINE != 0 { seen = true } }
+        if seen { s[tix(x, y)] |= SEE_LINE }
+    } }
+    if g.blind() { g.see = s; return }
+    let lamps: Vec<(i64, i64, i64)> = []
+    for o in g.inv { let r = o.light(); if r > 0 { lamps.push((ux, uy, r)) } }
+    if g.poly() && emits_light(g.form()) > 0 { lamps.push((ux, uy, emits_light(g.form()))) }
+    for o in g.lvl.objs { let r = o.light(); if r > 0 { lamps.push((o.x, o.y, r)) } }
+    for m in g.lvl.mons { let r = emits_light(m.num); if r > 0 { lamps.push((m.x, m.y, r)) }; for o in m.inv { let q = o.light(); if q > 0 { lamps.push((m.x, m.y, q)) } } }
+    for (lx, ly, r) in lamps { for y in max(ly - r, 0)..min(ly + r, ROWNO - 1) + 1 { for x in max(lx - r, 1)..min(lx + r, COLNO - 1) + 1 { if dist2(x, y, lx, ly) <= r * r + r / 2 && line_clear(b, lx, ly, x, y) { s[tix(x, y)] |= SEE_LAMP } } } }
+    for y in 0..ROWNO { for x in 1..COLNO {
+        let i = tix(x, y)
+        if s[i] & SEE_LINE == 0 { continue }
+        if next2(x, y, ux, uy) || s[i] & SEE_LAMP != 0 { s[i] |= SEE_NOW; continue }
+        if !g.lvl.tiles[i].lit { continue }
+        if !b[i] { s[i] |= SEE_NOW; continue }
+        // A lit wall is only seen from its lit side.
+        let (sx, sy) = (sgn(ux - x), sgn(uy - y))
+        for (ex, ey) in [(sx, sy), (sx, 0i64), (0i64, sy)] { let (a, c) = (x + ex, y + ey); if (ex != 0 || ey != 0) && isok(a, c) { let j = tix(a, c); if g.lvl.tiles[j].lit && s[j] & SEE_LINE != 0 { s[i] |= SEE_NOW } } }
+    } }
+    g.see = s
+}
+
+/// The map symbol for the ground at a square, as the hero would see it.
+pub fn Game.ground(g: Game, x: i64, y: i64) -> u32 {
+    let q = g.lvl.tiles[tix(x, y)]
+    let f = q.flags.to_i64()
+    let h = q.horiz
+    let s: i64 = match q.typ.to_i64() {
+        k.STONE | k.SCORR => k.S_stone, k.VWALL => k.S_vwall, k.HWALL => k.S_hwall, k.TLCORNER => k.S_tlcorn, k.TRCORNER => k.S_trcorn, k.BLCORNER => k.S_blcorn, k.BRCORNER => k.S_brcorn,
+        k.CROSSWALL => k.S_crwall, k.TUWALL => k.S_tuwall, k.TDWALL => k.S_tdwall, k.TLWALL => k.S_tlwall, k.TRWALL => k.S_trwall,
+        k.DBWALL => if h { k.S_hcdbridge } else { k.S_vcdbridge }, k.TREE => k.S_tree, k.SDOOR => if h { k.S_hwall } else { k.S_vwall },
+        k.POOL | k.MOAT => k.S_pool, k.WATER => k.S_water, k.LAVAPOOL => k.S_lava, k.LAVAWALL => k.S_lavawall, k.IRONBARS => k.S_bars,
+        k.DOOR => if has(f, k.D_ISOPEN) { if h { k.S_hodoor } else { k.S_vodoor } } else if has(f, k.D_CLOSED | k.D_LOCKED) { if h { k.S_hcdoor } else { k.S_vcdoor } } else { k.S_ndoor },
+        k.CORR => if q.lit { k.S_litcorr } else { k.S_corr }, k.ROOM => k.S_room, k.FOUNTAIN => k.S_fountain, k.THRONE => k.S_throne, k.SINK => k.S_sink, k.GRAVE => k.S_grave, k.ICE => k.S_ice, k.AIR => k.S_air, k.CLOUD => k.S_cloud,
+        k.STAIRS | k.LADDER => if g.stair_at(x, y) is .Some(t) { if t.to.dnum != g.lvl.id.dnum { if t.up { k.S_brupstair } else { k.S_brdnstair } } else if t.ladder { if t.up { k.S_upladder } else { k.S_dnladder } } else if t.up { k.S_upstair } else { k.S_dnstair } } else { k.S_room },
+        k.DRAWBRIDGE_UP => match f & k.DB_UNDER { k.DB_LAVA => k.S_lava, k.DB_ICE => k.S_ice, k.DB_FLOOR => k.S_room, _ => k.S_pool },
+        k.DRAWBRIDGE_DOWN => if h { k.S_hodbridge } else { k.S_vodbridge },
+        k.ALTAR => { return glyph(G_ALTAR, f) }
+        _ => k.S_room,
+    }
+    glyph(G_SYM, s)
+}
+pub fn obj_glyph(o: Obj) -> u32 { if o.otyp == k.STATUE && o.mnum >= 0 { glyph(G_STATUE, o.mnum) } else if o.otyp == k.CORPSE && o.mnum >= 0 { glyph(G_CORPSE, o.mnum) } else { glyph(G_OBJ, o.otyp) } }
+pub fn trap_glyph(kind: i64) -> u32 { glyph(G_SYM, k.S_arrow_trap + kind - 1) }
+/// What lies at a square: the top object, else a known trap, writing, or the ground.
+pub fn Game.background(g: Game, x: i64, y: i64) -> u32 {
+    let deep = g.is_pool(x, y) && !g.u.underwater || g.is_lava(x, y)
+    if !deep { if g.top_obj(x, y) is .Some(i) { return obj_glyph(g.lvl.objs[i]) } }
+    g.under(x, y)
+}
+pub fn Game.under(g: Game, x: i64, y: i64) -> u32 {
+    if g.trap_at(x, y) is .Some(i) { if g.lvl.traps[i].seen { return trap_glyph(g.lvl.traps[i].kind) } }
+    for c in g.lvl.clouds { for p in c.cells { if p.x == x && p.y == y { return glyph(G_SYM, if c.damage > 0 { k.S_poisoncloud } else { k.S_cloud }) } } }
+    if g.engr_at(x, y) is .Some(i) { if g.lvl.engr[i].kind != E_HEAD { let t = g.typ(x, y); if t == k.CORR { return glyph(G_SYM, k.S_engrcorr) }; if t == k.ROOM { return glyph(G_SYM, k.S_engroom) } } }
+    g.ground(x, y)
+}
+fn Game.mon_glyph(g: Game, i: u64, sensed: bool) -> u32 {
+    let m = g.lvl.mons[i].num
+    if g.lvl.mons[i].ap != 0 && !sensed && !g.prop(k.PROT_FROM_SHAPE_CHANGERS) {
+        let a = g.lvl.mons[i].appear
+        return match g.lvl.mons[i].ap { 1 => glyph(G_SYM, a), 2 => if a == k.CORPSE || a == k.STATUE { glyph(if a == k.CORPSE { G_CORPSE } else { G_STATUE }, k.PM_TENGU) } else { glyph(G_OBJ, a) }, _ => glyph(G_MON, a) }
+    }
+    glyph(if g.lvl.mons[i].tame > 0 { G_PET } else if sensed { G_SENSED } else if g.lvl.mons[i].peaceful { G_PEACE } else { G_MON }, m)
+}
+fn Game.warning_level(g: Game, i: u64) -> i64 {
+    if !g.prop(k.WARNING) || g.lvl.mons[i].peaceful || g.lvl.mons[i].tame > 0 || dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) >= 100 { return 0 }
+    let l = g.lvl.mons[i].lev / 4
+    if l > 0 { if g.confused() { min(l + 1, 5) } else { min(l, 5) } } else { 0 }
+}
+/// Refreshes memory from what is in view and builds the picture of the whole map.
+pub fn Game.refresh(mut g: Game) {
+    let n = (COLNO * ROWNO).to_u64()
+    if g.lvl.tiles.len() < n { return }
+    g.look_around()
+    let blind = g.blind()
+    let (ux, uy) = (g.u.x, g.u.y)
+    if !blind || !g.airborne() {
+        // One pass over the things on the floor beats a search for every square.
+        let top: Vec<u32> = Vec.filled<u32>(n, 0)
+        for i in 0..g.lvl.objs.len() {
+            let (x, y) = (g.lvl.objs[i].x, g.lvl.objs[i].y)
+            if !isok(x, y) { continue }
+            let j = tix(x, y)
+            if g.see[j] & SEE_NOW == 0 { continue }
+            let deep = pool_typ(g.lvl.tiles[j].typ.to_i64()) && !g.u.underwater && g.is_pool(x, y) || g.is_lava(x, y)
+            if deep { continue }
+            if !blind && dist2(x, y, ux, uy) <= 36 { g.lvl.objs[i].dknown = true }
+            if top[j] == 0 || g.lvl.objs[i].otyp == k.BOULDER { top[j] = obj_glyph(g.lvl.objs[i]) }
+        }
+        for y in 0..ROWNO { for x in 1..COLNO {
+            let j = tix(x, y)
+            if g.see[j] & SEE_NOW == 0 || blind && (x != ux || y != uy) { continue }
+            if gkind(g.lvl.tiles[j].mem) == G_UNSEEN && (x != ux || y != uy) { continue }
+            let w = if top[j] != 0 { top[j] } else { g.under(x, y) }
+            // Dark rock stays blank.
+            g.lvl.tiles[j].mem = if w == glyph(G_SYM, k.S_stone) { 0 } else { w }
+        } }
+    }
+    for d in 0..9i64 { let (x, y) = (ux + dx(d), uy + dy(d)); if isok(x, y) { g.lvl.tiles[tix(x, y)].near = true } }
+    let s: Vec<u32> = []
+    for t in g.lvl.tiles { s.push(t.mem) }
+    for i in 0..g.lvl.mons.len() {
+        let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+        if !isok(x, y) || g.lvl.mons[i].hp <= 0 || g.lvl.mons[i].id == g.u.steed { continue }
+        if g.lvl.mons[i].ap == 1 || g.lvl.mons[i].ap == 2 {
+            if g.cansee(x, y) && !g.senses_mon(i) { let w = g.mon_glyph(i, false); s[tix(x, y)] = w; g.lvl.tiles[tix(x, y)].mem = w; continue }
+        }
+        if g.sees_mon_plain(i) { s[tix(x, y)] = g.mon_glyph(i, false); g.vit[g.lvl.mons[i].num.to_u64()].seen = true }
+        else if g.senses_mon(i) { s[tix(x, y)] = g.mon_glyph(i, true) }
+        else { let w = g.warning_level(i); if w > 0 { s[tix(x, y)] = glyph(G_WARN, w) } }
+        for p in g.lvl.mons[i].tail { if g.cansee(p.x, p.y) && (p.x != x || p.y != y) { s[tix(p.x, p.y)] = glyph(G_TAIL, g.lvl.mons[i].num) } }
+    }
+    if isok(ux, uy) { s[tix(ux, uy)] = glyph(G_HERO, if g.poly() { g.form() } else { 0 }) }
+    g.screen = s
+}
+/// Marks a square where something unseen was met.
+pub fn Game.mark_unseen(mut g: Game, x: i64, y: i64) { if isok(x, y) && !(x == g.u.x && y == g.u.y) { g.lvl.tiles[tix(x, y)].mem = glyph(G_UNSEEN, 0) } }
+pub fn Game.unmark(mut g: Game, x: i64, y: i64) { if isok(x, y) && gkind(g.lvl.tiles[tix(x, y)].mem) == G_UNSEEN { g.lvl.tiles[tix(x, y)].mem = 0; if !g.blind() && g.couldsee(x, y) || g.typ(x, y) != k.STONE { let w = g.background(x, y); g.lvl.tiles[tix(x, y)].mem = w } } }
+/// Learns the ground at a square without looking, as by magic mapping or touch.
+pub fn Game.map_ground(mut g: Game, x: i64, y: i64) { if isok(x, y) && g.typ(x, y) != k.STONE { let w = g.under(x, y); if w != glyph(G_SYM, k.S_stone) { g.lvl.tiles[tix(x, y)].mem = w } } }
+/// Feels a square: what a blind hero learns by bumping into it.
+pub fn Game.feel(mut g: Game, x: i64, y: i64) { if isok(x, y) { let w = g.background(x, y); if w != glyph(G_SYM, k.S_stone) { g.lvl.tiles[tix(x, y)].mem = w } } }

@@ -1,0 +1,285 @@
+/// The way to win, played through the same commands a player gives: the ritual, the Sanctum, the
+/// Amulet, the climb, the five planes and the last altar. 2026-12-28; see LICENSE.
+namespace nh
+
+/// Gives a command and answers what it asks: things by letter, yes to every question.
+fn does(mut s: Session, op: i64, let_: u8) {
+    s.run(Order { op })
+    for _ in 0..30 {
+        let Some(q) = s.ask else { return }
+        match q {
+            .Item { .. } => s.answer(if let_ == 0 { .Cancel } else { .Item { let_, n: 0 } }),
+            .Yn { .. } => s.answer(.Key(121)),
+            .Menu { items, .. } => { let v: Vec<i64> = []; for c in items { if !c.header && c.id != 0 && c.text.contains("Amulet") { v.push(c.id); v.push(0) } }; s.answer(.Picks(v)) }
+            .Page { .. } => s.answer(.Ok),
+            _ => s.answer(.Cancel),
+        }
+    }
+}
+/// The hero in perfect health on a chosen square, with nobody about to disturb what is done there.
+fn put_at(s: Session, x: i64, y: i64) -> Session {
+    let g = s.base.clone()
+    g.u.hpmax = 900; g.u.hp = 900; g.u.level = 20; g.u.levelmax = 20; g.u.hunger = 900; g.u.hstate = 1; g.u.poly = - 1; g.u.trap = 0
+    for t in 1..k.LAST_PROP + 1 { g.set_timeout(t, 0) }
+    for i in 0..g.lvl.mons.len() { if !g.carries_amulet(g.lvl.mons[i]) { g.lvl.mons[i].hp = - 9999 } }
+    g.purge()
+    g.place_hero(x, y)
+    open_session(move g)
+}
+/// The stairs that lead on towards the surface, not into a side branch.
+fn way_up(g: Game) -> Option<Stair> {
+    if g.stair_dir(true) is .Some(s) { return .Some(s) }
+    for s in g.lvl.stairs { if s.up && (s.to.dnum == DN_DOOM || s.to.dnum == DN_PLANES) { return .Some(s) } }
+    .None
+}
+fn said(s: Session) -> str { tail(s.now) }
+
+/// Plays the ending, or stops before the last offering. Gives the game and what went wrong, if
+/// anything did.
+pub fn last_act(seed: u64, role: i64, right: bool, stop: bool) -> (Game, str) {
+    let s = open_session(new_game(seed, Setup { name: "Vex", role }, Options { confirm: false }, 0, false, false))
+    let g = s.base.clone()
+    g.inv = []
+    let lamp = g.mksobj(k.CANDELABRUM_OF_INVOCATION, true, false); lamp.spe = 7; lamp.age = 400; lamp.cursed = false
+    let bell = g.mksobj(k.BELL_OF_OPENING, true, false); bell.spe = 3; bell.cursed = false
+    let book = g.mksobj(k.SPE_BOOK_OF_THE_DEAD, true, false); book.cursed = false
+    let (a, b, c) = (g.addinv(move lamp), g.addinv(move bell), g.addinv(move book))
+    let (la, lb, lc) = (g.inv[a].let_, g.inv[b].let_, g.inv[c].let_)
+    let floor = g.dgn[DN_HELL.to_u64()].levels
+    let r = try g.goto_level(LevId { dnum: DN_HELL, dlev: floor - 1 }, GO_RANDOM)
+    if r.ok() is .None { return (move g, "could not reach the bottom") }
+    let at = g.lvl.inv_pos
+    s = open_session(move g)
+    if at.x <= 0 { return (s.now.clone(), "no vibrating square") }
+    // The ritual.
+    s = put_at(s, at.x, at.y)
+    does(mut s, OP_APPLY, la)
+    // Something may turn up and break off the reading; then it is done again.
+    for _ in 0..3 { if !s.base.u.invoked { s = put_at(s, at.x, at.y); does(mut s, OP_APPLY, lb); does(mut s, OP_READ, lc) } }
+    if !s.base.u.invoked { return (s.now.clone(), "the ritual did nothing:\n${said(s)}") }
+    s = put_at(s, at.x, at.y)
+    does(mut s, OP_DOWN, 0)
+    if !s.base.is_level("sanctum") { return (s.now.clone(), "the stairs did not lead to the Sanctum:\n${said(s)}") }
+    // Moloch's high priest has the Amulet.
+    g = s.base.clone()
+    let spot: Option<Pos> = .None
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 && g.carries_amulet(g.lvl.mons[i]) {
+        spot = .Some(Pos { x: g.lvl.mons[i].x, y: g.lvl.mons[i].y })
+        // Some wear an amulet of life saving.
+        for _ in 0..3 { if g.lvl.mons[i].hp > 0 { let q = try g.mon_killed(i, ""); if q.ok() is .None { return (move g, "killing the priest") } } }
+        break
+    } }
+    let Some(p) = spot else { return (move g, "nobody has the Amulet") }
+    s = open_session(move g)
+    s = put_at(s, p.x, p.y)
+    does(mut s, OP_PICKUP, 0)
+    if !s.base.u.amulet { return (s.now.clone(), "the Amulet was not picked up:\n${said(s)}") }
+    // Up every stair there is. Now and then a mysterious force throws the hero back.
+    for _ in 0..400 {
+        if s.over { return (s.now.clone(), "died on the way up:\n${said(s)}") }
+        if s.base.at_endgame() { break }
+        let Some(st) = way_up(s.base) else { let l: str = ""; for q in s.base.lvl.stairs { l.push(" ${q.x},${q.y} ${if q.up { "up" } else { "down" }} to ${q.to.dnum}:${q.to.dlev}") }; return (s.now.clone(), "no way up from ${s.base.lvl.id.dnum}:${s.base.lvl.id.dlev} of ${s.base.dgn[s.base.lvl.id.dnum.to_u64()].levels}, ${s.base.lvl.script}, stairs$l\n${draw(s.base)}") }
+        s = put_at(s, st.x, st.y)
+        does(mut s, OP_UP, 0)
+    }
+    if !s.base.is_level("earth") { return (s.now.clone(), "the climb did not end on the Plane of Earth but on ${s.base.lvl.id.dnum}:${s.base.lvl.id.dlev}:\n${said(s)}") }
+    for name in ["air", "fire", "water", "astral"] {
+        let door: Option<Pos> = .None
+        for t in s.base.lvl.traps { if t.kind == k.MAGIC_PORTAL { door = .Some(Pos { x: t.x, y: t.y }) } }
+        let Some(d) = door else { return (s.now.clone(), "no portal before $name") }
+        s = put_at(s, d.x, d.y)
+        g = s.base.clone()
+        let q = try g.enter_trap(true)
+        if q.ok() is .None { return (move g, "the portal to $name asks or kills") }
+        s = open_session(move g)
+        if !s.base.is_level(name) { return (s.now.clone(), "the portal did not lead to $name:\n${said(s)}") }
+    }
+    // Three altars, one of them the right one.
+    for x in 1..COLNO { for y in 0..ROWNO {
+        if s.base.typ(x, y) != k.ALTAR || (s.base.altar_align(x, y) == s.base.u.align) != right { continue }
+        s = put_at(s, x, y)
+        if stop { return (s.base.clone(), "") }
+        let l: u8 = 0
+        for o in s.base.inv { if o.otyp == k.AMULET_OF_YENDOR { l = o.let_ } }
+        does(mut s, OP_OFFER, l)
+        return (s.now.clone(), if s.over { "" } else { "the offering ended nothing:\n${said(s)}" })
+    } }
+    (s.now.clone(), "no such altar")
+}
+
+/// Goes down every stair from the first level to the vibrating square, then looks for the three
+/// relics where they are kept and tries the portals there and back. Gives what went wrong.
+pub fn first_act(seed: u64, role: i64) -> str {
+    let s = open_session(new_game(seed, Setup { name: "Vex", role }, Options { confirm: false }, 1, false, false))
+    for _ in 0..90 {
+        if s.over { return "died on the way down:\n${said(s)}" }
+        if s.base.is_invocation() { break }
+        let was = s.base.lvl.id
+        let down: Option<Pos> = .None
+        for q in s.base.lvl.stairs { if !q.up && q.to.dnum == was.dnum { down = .Some(Pos { x: q.x, y: q.y }) } }
+        if down is .Some(p) { s = put_at(s, p.x, p.y); does(mut s, OP_DOWN, 0) }
+        else {
+            for t in s.base.lvl.traps { if t.kind == k.TRAPDOOR || t.kind == k.HOLE { down = .Some(Pos { x: t.x, y: t.y }) } }
+            let Some(p) = down else { return "no way down from ${was.dnum}:${was.dlev} ${s.base.special_here()}" }
+            s = put_at(s, p.x, p.y)
+            let g = s.base.clone()
+            let q = try g.enter_trap(true)
+            if q.ok() is .None { return "the trap door asks or kills" }
+            s = open_session(move g)
+        }
+        if s.base.lvl.id == was { return "stuck on ${was.dnum}:${was.dlev} ${s.base.special_here()}:\n${said(s)}" }
+    }
+    if !s.base.is_invocation() { return "never reached the vibrating square" }
+    if s.base.lvl.inv_pos.x <= 0 { return "no vibrating square" }
+    // Who has the relics.
+    for (lev, what) in [("tower1", k.CANDELABRUM_OF_INVOCATION), ("wizard1", k.SPE_BOOK_OF_THE_DEAD), ("x-goal", k.BELL_OF_OPENING)] {
+        let g = s.base.clone()
+        let to = g.level_of(lev)
+        if to.dnum < 0 { for q in g.special { if q.at.dnum == DN_QUEST && q.at.dlev == g.dgn[DN_QUEST.to_u64()].levels { to = q.at } } }
+        let r = try g.goto_level(to, GO_RANDOM)
+        if r.ok() is .None { return "could not go to $lev" }
+        let found = false
+        for m in g.lvl.mons { for o in m.inv { if o.otyp == what { found = true } } }
+        for o in g.lvl.objs { if o.otyp == what { found = true } }
+        if !found { return "no ${oname(what)} at $lev" }
+    }
+    // The quest, the fort and the Wizard's Tower are reached by portals that lead back again.
+    for (into, n) in [(DN_QUEST, 1i64), (DN_KNOX, 1i64)] {
+        let from: Option<LevId> = .None
+        for b in s.base.branches { if b.to.dnum == into { from = .Some(b.from) } }
+        let Some(f) = from else { return "no branch to $into" }
+        if into == DN_KNOX && f.dlev <= 0 { continue }
+        let g = s.base.clone()
+        let r = try g.goto_level(f, GO_RANDOM)
+        if r.ok() is .None { return "could not go to the level before $into" }
+        for _ in 0..2 {
+            let door: Option<Pos> = .None
+            for t in g.lvl.traps { if t.kind == k.MAGIC_PORTAL { door = .Some(Pos { x: t.x, y: t.y }) } }
+            // Fort Ludios opens only through a vault.
+            if door is .None && into == DN_KNOX { break }
+            let Some(d) = door else { return "no portal on ${g.lvl.id.dnum}:${g.lvl.id.dlev}" }
+            let was = g.lvl.id
+            for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].x == d.x && g.lvl.mons[i].y == d.y { g.lvl.mons[i].hp = - 9999 } }
+            g.purge()
+            g.place_hero(d.x, d.y)
+            let q = try g.enter_trap(true)
+            if q.ok() is .None { return "the portal to $into asks or kills" }
+            if g.lvl.id == was { return "the portal on ${was.dnum}:${was.dlev} leads nowhere:\n${tail(g)}" }
+        }
+        let _ = n
+        if g.lvl.id != f && into != DN_KNOX { return "the portals of $into do not lead back" }
+    }
+    let g = s.base.clone()
+    let r = try g.goto_level(g.level_of("fakewiz1"), GO_RANDOM)
+    if r.ok() is .None { return "could not go to fakewiz1" }
+    let door: Option<Pos> = .None
+    for t in g.lvl.traps { if t.kind == k.MAGIC_PORTAL { door = .Some(Pos { x: t.x, y: t.y }) } }
+    let Some(d) = door else { return "no portal to the Wizard's Tower" }
+    g.place_hero(d.x, d.y)
+    let q = try g.enter_trap(true)
+    if q.ok() is .None || !g.is_level("wizard3") { return "the portal does not lead into the Wizard's Tower" }
+    ""
+}
+
+/// The two gates on the way to the relics: the quest leader's leave, and the stairs of Vlad's Tower.
+pub fn gates(seed: u64, role: i64) -> str {
+    let s = open_session(new_game(seed, Setup { name: "Vex", role }, Options { confirm: false }, 1, false, false))
+    let g = s.base.clone()
+    let r = try g.goto_level(g.level_of("x-strt"), GO_RANDOM)
+    if r.ok() is .None { return "could not go to the quest" }
+    let boss: Option<Pos> = .None
+    for m in g.lvl.mons { if m.num == g.role().leader { boss = .Some(Pos { x: m.x, y: m.y }) } }
+    let Some(b) = boss else { return "the leader is not at home" }
+    let door: Option<Pos> = .None
+    for q in g.lvl.stairs { if !q.up { door = .Some(Pos { x: q.x, y: q.y }) } }
+    let Some(d) = door else { return "no stairs down at home" }
+    s = open_session(g.clone())
+    // Without leave the stairs hold the hero back.
+    let near = s.base.clone()
+    near.place_hero(d.x, d.y)
+    let early = open_session(move near)
+    does(mut early, OP_DOWN, 0)
+    if !early.base.is_level("x-strt") { return "the quest opened without leave" }
+    g.u.level = 14; g.u.levelmax = 14; g.u.record = 60; g.u.hpmax = 900; g.u.hp = 900
+    let Some(p) = g.near_spot(b.x, b.y, g.form()) else { return "no room by the leader" }
+    g.place_hero(p.x, p.y)
+    s = open_session(move g)
+    // Orion's hunters stand all around their leader; the hero has to wait for a gap.
+    for _ in 0..60 {
+        if s.base.quest_ok() || s.over { break }
+        let w = s.base.clone()
+        w.u.hp = 900; w.u.level = 14
+        for m in w.lvl.mons.clone() { if m.num == w.role().leader && !next2(m.x, m.y, w.u.x, w.u.y) { if w.near_spot(m.x, m.y, w.form()) is .Some(z) { w.place_hero(z.x, z.y) } } }
+        s = open_session(move w)
+        does(mut s, OP_SEARCH, 0)
+    }
+    if !s.base.quest_ok() { return "the leader gives no leave:\n${said(s)}" }
+    let back = s.base.clone()
+    for i in 0..back.lvl.mons.len() { if back.lvl.mons[i].x == d.x && back.lvl.mons[i].y == d.y { back.lvl.mons[i].hp = - 9999 } }
+    back.purge()
+    back.place_hero(d.x, d.y)
+    s = open_session(move back)
+    does(mut s, OP_DOWN, 0)
+    if s.base.lvl.id.dnum != DN_QUEST || s.base.lvl.id.dlev != 2 { return "the stairs stay shut after the leader's leave:\n${said(s)}" }
+    let from: Option<LevId> = .None
+    for q in s.base.branches { if q.to.dnum == DN_VLAD { from = .Some(q.from) } }
+    let Some(f) = from else { return "no way to Vlad's Tower" }
+    g = s.base.clone()
+    let t = try g.goto_level(f, GO_RANDOM)
+    if t.ok() is .None { return "could not go below Vlad's Tower" }
+    s = open_session(move g)
+    for n in 0..3 {
+        let step: Option<Pos> = .None
+        for q in s.base.lvl.stairs { if q.up && q.to.dnum == DN_VLAD { step = .Some(Pos { x: q.x, y: q.y }) } }
+        let Some(z) = step else { return "no stairs up in Vlad's Tower after $n" }
+        s = put_at(s, z.x, z.y)
+        does(mut s, OP_UP, 0)
+    }
+    if !s.base.is_level("tower1") { return "the stairs do not reach the top of Vlad's Tower" }
+    ""
+}
+
+test "the quest leader and Vlad's Tower let the hero in, for every role" {
+    let notes: str = ""
+    for role in 0..13i64 { let bad = gates(4300 + role.to_u64(), role); if bad.len() > 0 { notes.push("${data.ROLES[role.to_u64()].name}: $bad\n") } }
+    assert notes == ""
+}
+
+test "the way down is open and the relics are there, for every role" {
+    let notes: str = ""
+    for role in 0..13i64 { let bad = first_act(4200 + role.to_u64(), role); if bad.len() > 0 { notes.push("${data.ROLES[role.to_u64()].name}: $bad\n") } }
+    assert notes == ""
+}
+test "the game can be won, by every role" {
+    let notes: str = ""
+    for role in 0..13i64 {
+        let (g, bad) = last_act(4000 + role.to_u64(), role, true, false)
+        if bad.len() > 0 { notes.push("${data.ROLES[role.to_u64()].name}: $bad\n"); continue }
+        if g.over is .Some(e) { if e.how != ASCENDED || !e.won || !g.u.ascended { notes.push("${data.ROLES[role.to_u64()].name}: ${e.text}\n") } } else { notes.push("not over\n") }
+    }
+    assert notes == ""
+}
+
+test "the wrong altar does not win" {
+    let (g, bad) = last_act(4100, 0, false, false)
+    assert bad == ""
+    assert g.over is .Some(_)
+    if g.over is .Some(e) { assert e.how == ESCAPED; assert !g.u.ascended }
+}
+/// For the developer tool: how many stairs up and down a level has, each time it is made anew.
+pub fn ways(name: str, n: i64) -> str {
+    let r: str = ""
+    for s in 0..n {
+        let g = bare_game((s + 1).to_u64(), s % 13)
+        let id = g.level_of(name)
+        if id.dnum < 0 { continue }
+        g.mklev(id)
+        let (u, d, t) = (0i64, 0i64, 0i64)
+        for q in g.lvl.stairs { if q.up { u += 1 } else { d += 1 } }
+        for q in g.lvl.traps { if q.kind == k.MAGIC_PORTAL { t += 1 } }
+        r.push(" $u/$d/$t${g.lvl.err}")
+        if s == n - 1 { r.push("\n${draw(g)}") }
+    }
+    "$name$r"
+}
+pub fn hex2(b: u8) -> str { let s: str = ""; for d in [b >> 4u8, b & 15u8] { s.push_byte(if d < 10 { 48 + d } else { 87 + d }) }; s }

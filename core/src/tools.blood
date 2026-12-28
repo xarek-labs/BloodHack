@@ -1,0 +1,1275 @@
+/// Using tools: digging, locks, lamps, containers and the rest. After NetHack's apply.c, dig.c,
+/// lock.c and pickup.c; a modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+pub fn Game.can_reach(g: Game) -> bool { !g.levitating() && !g.u.swallowed && !(g.u.steed != 0 && g.skill(k.P_RIDING) < k.P_BASIC) }
+pub fn Game.no_hands(g: Game) -> bool { g.poly() && nohands(g.form()) }
+fn Game.can_blow(g: Game) -> bool { !(g.poly() && (f1(g.form(), k.M1_NOHEAD) || f1(g.form(), k.M1_BREATHLESS) || mt(g.form()).snd == k.MS_SILENT) || g.timeout(k.STRANGLED) > 0) }
+fn Game.free_hand(g: Game) -> bool { !g.welded() || !g.two_handed() && !g.wears(k.W_ARMS) }
+
+/// The apply command.
+pub fn Game.apply(mut g: Game) fails { Stop } {
+    if g.no_hands() { g.pline("You aren't able to use or apply tools in your current form."); return }
+    let Some(p) = g.choose("Use or apply what?", g.letters(F_APPLY), false, false)? else { return }
+    g.apply_i(p.i.to_u64())?
+}
+/// Takes a tool in hand first, if it has to be. True when it already is.
+fn Game.wield_tool(mut g: Game, i: u64, again: i64) -> bool fails { Stop } {
+    if has(g.inv[i].worn, k.W_WEP) { return true }
+    let id = g.inv[i].id
+    let had = g.worn_i(k.W_WEP)
+    let old = if had is .Some(w) { g.inv[w].id } else { 0 }
+    if !g.wield_i(i.to_i64())? { return false }
+    // Keep the old weapon handy, so that x brings it back.
+    if g.worn_i(k.W_SWAPWEP) is .None { if g.inv_by_id(old) is .Some(w) { g.inv[w].worn |= k.W_SWAPWEP } }
+    g.task = .Some(Task { kind: J_AGAIN, oid: id, left: 1, total: 1, a: again, verb: "getting ready" })
+    false
+}
+pub fn Game.apply_i(mut g: Game, i: u64) fails { Stop } {
+    let o = g.inv[i].clone()
+    let t = o.otyp
+    if o.art > 0 && !g.touch_art(i)? { g.did_move = true; return }
+    if o.cls == k.WAND_CLASS { g.break_wand(i)?; return }
+    if o.cls == k.SPBOOK_CLASS { g.flip_pages(i); return }
+    if o.cls == k.COIN_CLASS { g.flip_coin(i)?; return }
+    if o.is_pick() || o.is_axe() { g.use_pick(i)?; return }
+    if o.is_pole() { g.use_pole(i)?; return }
+    if o.is_box() || o.is_container() { g.did_move = true; let used = g.open_container(o.id)?; g.did_move = used; return }
+    match t {
+        k.BLINDFOLD | k.LENSES => { if has(o.worn, k.W_TOOL) { g.doff(i)? } else { g.put_on(i)? } }
+        k.TOWEL => g.use_towel(i)?,
+        k.CREAM_PIE => {
+            g.pline(if g.hallu() { "You give yourself a facial." } else { "You immerse your ${g.part("face")} in ${if o.quan > 1 { "one of ${g.tname(o)}" } else { g.tname(o) }}." })
+            let n = g.rnd(25)
+            let was = g.blind()
+            g.u.creamed += n
+            if !g.wears(k.W_TOOL) { g.make_blind(g.timeout(k.BLINDED) + n, true) }
+            g.pline(if was || !g.blind() { "There's sticky goop all over your ${g.part("face")}." } else { "You can't see through all the sticky goop on your ${g.part("face")}." })
+            g.useup(i)
+        }
+        k.LUMP_OF_ROYAL_JELLY => g.use_jelly(i)?,
+        k.BULLWHIP => g.use_whip(i)?,
+        k.GRAPPLING_HOOK => g.use_grapple(i)?,
+        k.BAG_OF_TRICKS => g.bag_of_tricks(i, false),
+        k.CAN_OF_GREASE => g.use_grease(i)?,
+        k.LOCK_PICK | k.CREDIT_CARD | k.SKELETON_KEY => g.use_key(i)?,
+        k.TINNING_KIT => g.use_tinning(i)?,
+        k.LEASH => g.use_leash(i)?,
+        k.SADDLE => g.use_saddle(i)?,
+        k.MAGIC_WHISTLE => g.whistle(i, true),
+        k.TIN_WHISTLE => g.whistle(i, false),
+        k.EUCALYPTUS_LEAF => { g.did_move = true; if g.can_blow() { g.whistle(i, o.blessed); if o.blessed && g.rn2(49) == 0 { g.pline("The leaf no longer looks blessed."); g.inv[i].uncurse(); g.inv[i].blessed = false } } else { g.pline("You can't do that.") } }
+        k.STETHOSCOPE => g.use_stethoscope(i)?,
+        k.MIRROR => g.use_mirror(i)?,
+        k.BELL | k.BELL_OF_OPENING => g.ring_bell(i)?,
+        k.CANDELABRUM_OF_INVOCATION => g.use_candelabrum(i),
+        k.WAX_CANDLE | k.TALLOW_CANDLE => g.use_candle(i)?,
+        k.OIL_LAMP | k.MAGIC_LAMP | k.BRASS_LANTERN => g.use_lamp(i),
+        k.POT_OIL => g.light_oil(i),
+        k.EXPENSIVE_CAMERA => g.use_camera(i)?,
+        k.FIGURINE => g.use_figurine(i)?,
+        k.UNICORN_HORN => g.use_unihorn(i),
+        k.WOODEN_FLUTE | k.MAGIC_FLUTE | k.TOOLED_HORN | k.FROST_HORN | k.FIRE_HORN | k.WOODEN_HARP | k.MAGIC_HARP | k.BUGLE | k.LEATHER_DRUM | k.DRUM_OF_EARTHQUAKE => g.play(i)?,
+        k.HORN_OF_PLENTY => g.horn_of_plenty(i)?,
+        k.LAND_MINE | k.BEARTRAP => g.set_trap(i)?,
+        k.FLINT | k.LUCKSTONE | k.LOADSTONE | k.TOUCHSTONE => g.use_stone(i)?,
+        k.CRYSTAL_BALL => g.crystal_ball(i)?,
+        k.MAGIC_MARKER => g.write_scroll(i)?,
+        k.TIN_OPENER => { if g.letters(F_EAT).len() > 0 && g.wield_i(i.to_i64())? { g.pline("You are ready to open tins.") } else { g.pline("You have nothing to open.") } }
+        k.IRON_SHOES => g.pline("You could put them on with W."),
+        _ => { if o.cls == k.POTION_CLASS || t == k.BANANA { g.pline("That does nothing useful.") } else { g.pline("Sorry, I don't know how to use that.") } }
+    }
+}
+
+// ---- digging ----------------------------------------------------------------------------
+
+const DIG_NONE: i64 = 0
+const DIG_ROCK: i64 = 1
+const DIG_STATUE: i64 = 2
+const DIG_BOULDER: i64 = 3
+const DIG_DOOR: i64 = 4
+const DIG_TREE: i64 = 5
+/// What a tool would be digging at on a square.
+fn Game.dig_kind(g: Game, o: Obj, x: i64, y: i64) -> i64 {
+    if !isok(x, y) { return DIG_NONE }
+    let pick = o.is_pick()
+    if g.door_shut(x, y) { return DIG_DOOR }
+    let t = g.typ(x, y)
+    if t == k.TREE { return if pick { DIG_NONE } else { DIG_TREE } }
+    if pick && g.find_floor(x, y, k.STATUE) is .Some(_) { return DIG_STATUE }
+    if pick && g.boulder_at(x, y) { return DIG_BOULDER }
+    if pick && (is_rock(t) || t == k.SDOOR || t == k.SCORR) && t != k.IRONBARS { return DIG_ROCK }
+    DIG_NONE
+}
+fn Game.use_pick(mut g: Game, i: u64) fails { Stop } {
+    if !g.wield_tool(i, 0)? { return }
+    let Some(w) = g.worn_i(k.W_WEP) else { return }
+    let o = g.inv[w].clone()
+    let pick = o.is_pick()
+    if g.u.trap > 0 && g.u.traptype == k.TT_WEB { g.pline("You can't ${if pick { "dig" } else { "chop" }} while entangled in a web."); return }
+    let Some((a, b, c)) = g.getdir("In what direction do you want to ${if pick { "dig" } else { "chop" }}?")? else { return }
+    g.did_move = true
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(m) { g.attack(m)? }; return }
+    if g.u.underwater { g.pline("Turbulence torpedoes your ${if pick { "digging" } else { "chopping" }} attempts."); return }
+    if c < 0 { g.pline(if g.levitating() { "You don't have enough leverage." } else { "You can't reach the ceiling." }); return }
+    if a == 0 && b == 0 && c == 0 { let n = max(g.rnd(2) + g.str_dam() + o.spe, 1); g.bad("You hit yourself with ${g.yname(o)}."); g.hit_physical(n, "${if g.u.female { "her" } else { "his" }} own ${oname(o.otyp)}")?; return }
+    if c > 0 { g.dig_down(w)?; return }
+    let (x, y) = (g.u.x + a, g.u.y + b)
+    if g.confused() || g.stunned() { if g.stunned() || g.one(5) { let r = g.rn2(8); x = g.u.x + dx(r); y = g.u.y + dy(r) } }
+    if !isok(x, y) { g.pline("Clash!"); return }
+    if g.mon_at(x, y) is .Some(m) { g.attack(m)?; return }
+    if g.dig_kind(o, x, y) == DIG_NONE {
+        let t = g.typ(x, y)
+        if g.trap_kind(x, y) == k.WEB { if g.trap_at(x, y) is .Some(q) { g.lvl.traps[q].seen = true }; g.pline("${cap(g.yname(o))} becomes entangled in the web."); let n = g.d(2, 2); g.helpless_for(n, "stuck in a spider web", "You pull free.") }
+        else if t == k.IRONBARS { g.pline("Clang!"); g.wake_nearby() }
+        else if t == k.TREE { g.pline("You need an axe to cut down a tree.") }
+        else if is_rock(t) { g.pline("You need a pick to dig rock.") }
+        else if g.boulder_at(x, y) || g.find_floor(x, y, k.STATUE) is .Some(_) { let buzz = g.one(3); g.pline("Sparks fly as you whack the ${if g.boulder_at(x, y) { "boulder" } else { "statue" }}.${if buzz { " The axe-handle vibrates violently!" } else { "" }}"); if buzz { g.hit_physical(2, "axing a hard object")? }; g.wake_nearby() }
+        else { g.pline("You swing ${g.yname(o)} through thin air.") }
+        return
+    }
+    g.begin_dig(w, x, y)?
+}
+/// Sets about digging sideways into a square.
+pub fn Game.begin_dig(mut g: Game, i: u64, x: i64, y: i64) fails { Stop } {
+    let kd = g.dig_kind(g.inv[i], x, y)
+    if kd == DIG_NONE { g.pline("You can't dig there."); return }
+    g.did_move = true
+    let here = g.lvl.id.dnum * 100 + g.lvl.id.dlev
+    let what: str = match kd { DIG_ROCK => "digging", DIG_STATUE => "chipping the statue", DIG_BOULDER => "hitting the boulder", DIG_DOOR => "chopping at the door", _ => "cutting the tree" }
+    if g.dig.x == x && g.dig.y == y && g.dig.total == here && g.dig.b == 0 && g.dig.a > 0 { g.pline("You continue $what.") } else { g.dig = Task { kind: J_DIG, x, y, total: here }; g.pline("You start $what.") }
+    g.task = .Some(Task { kind: J_DIG, oid: g.inv[i].id, x, y, left: 1, total: here, verb: what })
+}
+fn Game.dig_down(mut g: Game, i: u64) fails { Stop } {
+    let o = g.inv[i].clone()
+    if g.at_air() || g.at_endgame() && g.is_level("water") { g.pline("You swing ${g.yname(o)} through thin air."); return }
+    if !g.can_reach() { g.pline("You can't reach the floor."); return }
+    if g.is_liquid(g.u.x, g.u.y) { g.pline("You cannot stay under${if g.is_pool(g.u.x, g.u.y) { "water" } else { " the lava" }} long enough."); return }
+    if !o.is_pick() { g.pline("You cannot dig with ${an(oname(o.otyp))}: you merely scratch the floor."); if g.engr_at(g.u.x, g.u.y) is .Some(_) { g.wipe_engr(g.u.x, g.u.y, 3) }; return }
+    let here = g.lvl.id.dnum * 100 + g.lvl.id.dlev
+    if g.dig.x == g.u.x && g.dig.y == g.u.y && g.dig.total == here && g.dig.b == 1 && g.dig.a > 0 { g.pline("You continue digging downward.") } else { g.dig = Task { kind: J_DIG, x: g.u.x, y: g.u.y, total: here, b: 1 }; g.pline("You start digging downward."); if g.lvl.id.dnum == DN_DOOM && g.room_kind(g.u.x, g.u.y) >= k.SHOPBASE { g.shop_dig_warning() } }
+    g.task = .Some(Task { kind: J_DIG, oid: o.id, x: g.u.x, y: g.u.y, left: 1, total: here, b: 1, verb: "digging" })
+}
+/// The kind of room a square is in, or `k.OROOM`.
+pub fn Game.room_kind(g: Game, x: i64, y: i64) -> i64 { let r = g.inside(x, y); if r < 0 { k.OROOM } else { g.lvl.rooms[r.to_u64()].rtype } }
+/// One turn of digging.
+pub fn Game.dig_turn(mut g: Game) fails { Stop } {
+    let Some(t0) = g.task else { return }
+    let t = t0.clone()
+    g.task = .None
+    let Some(i) = g.inv_by_id(t.oid) else { return }
+    if !has(g.inv[i].worn, k.W_WEP) || g.u.swallowed || g.lvl.id.dnum * 100 + g.lvl.id.dlev != t.total { return }
+    let (x, y) = (t.x, t.y)
+    let down = t.b == 1
+    if down && (x != g.u.x || y != g.u.y) || !down && !next2(x, y, g.u.x, g.u.y) { return }
+    let o = g.inv[i].clone()
+    let kd = if down { DIG_ROCK } else { g.dig_kind(o, x, y) }
+    if kd == DIG_NONE { return }
+    if down {
+        let ty = g.typ(x, y)
+        let no: str = if ty == k.STAIRS { "The stairs are too hard to dig in." } else if ty == k.LADDER { "The ladder resists your effort." } else if ty == k.THRONE { "The throne is too hard to break apart." } else if ty == k.ALTAR { "The altar is too hard to break apart." } else if g.trap_kind(x, y) == k.MAGIC_PORTAL || g.trap_kind(x, y) == k.VIBRATING_SQUARE { "The ground here is too hard to dig in." } else { "" }
+        if no.len() > 0 { g.pline(no); return }
+    } else if (kd == DIG_ROCK || kd == DIG_TREE) && !g.may_dig(x, y) { g.pline(if kd == DIG_TREE { "This tree seems to be petrified." } else { "This wall is too hard to dig into." }); return }
+    if g.prop(k.FUMBLING) && g.one(3) {
+        let r = g.rn2(3)
+        if r == 0 { if !g.welded() { g.bad("You fumble and drop ${g.yname(o)}."); let q = g.take_inv(i); q.worn = 0; g.update_worn(); g.land(move q, g.u.x, g.u.y)? } else { g.bad("Ouch! ${cap(g.yname(o))} bounces and hits you!"); let n = 5 + g.rnd(5); g.wound_legs(n) } }
+        else if r == 1 { g.pline("Bang! You hit with the broad side of ${g.tname(o)}!"); g.wake_nearby() }
+        else { g.pline("Your swing misses its mark.") }
+        return
+    }
+    let n = 10 + g.rn2(5) + g.str_hit() + o.spe - max(o.ero, o.ero2) + g.u.daminc
+    if g.is_race(k.PM_DWARF) { n *= 2 }
+    g.dig.a += n
+    if down {
+        let q = g.trap_kind(x, y)
+        if g.dig.a > 250 || q == k.HOLE { g.dig = Task {}; g.dig_hole(x, y, false, true)?; return }
+        if g.dig.a <= 50 || is_pit(q) || q == k.TRAPDOOR { g.task = .Some(move t); return }
+        if q == k.LANDMINE || q == k.BEAR_TRAP && g.u.trap == 0 { g.dig = Task {}; g.enter_trap(true)?; return }
+        if q == k.BEAR_TRAP { if g.rnl(7) > (if g.prop(k.FUMBLING) { 1 } else { 4 }) { let d = max(g.dmgval(o, g.form()) + g.str_dam(), 1); g.bad("You hit yourself in the foot."); g.hit_physical(if g.wears(k.W_ARMF) { (d + 1) / 2 } else { d }, "chopping off ${if g.u.female { "her" } else { "his" }} own foot")? } else { g.good("You destroy the bear trap with ${g.yname(o)}."); g.del_trap(x, y); g.u.trap = 0 }; g.dig.a = 0; return }
+        if q != 0 && !g.can_dig_down() && !g.can_fall() { g.pline("You destroy ${the(trap_name(q))} with ${g.yname(o)}."); g.del_trap(x, y); g.dig.a = 0; return }
+        g.dig_hole(x, y, true, true)?
+        return
+    }
+    if g.dig.a <= 100 {
+        let shop = g.room_kind(x, y) >= k.SHOPBASE || g.shop_door_at(x, y)
+        if (is_wall(g.typ(x, y)) || kd == DIG_DOOR) && shop { g.pline("This ${if kd == DIG_DOOR { "door" } else { "wall" }} seems too hard to dig into."); return }
+        if t.a == 0 { g.pline("You hit the ${match kd { DIG_ROCK => "rock", DIG_STATUE => "statue", DIG_BOULDER => "boulder", DIG_DOOR => "door", _ => "tree" }} with all your might."); g.wake_near(g.u.x, g.u.y, g.u.level * 20, false); if g.lvl.town && (kd == DIG_DOOR || is_wall(g.typ(x, y)) || kd == DIG_TREE) { g.watch_dig(x, y) } }
+        t.a = 1
+        g.task = .Some(move t)
+        return
+    }
+    g.dig = Task {}
+    let ty = g.typ(x, y)
+    let msg: str = ""
+    if kd == DIG_STATUE { if g.trap_kind(x, y) == k.STATUE_TRAP && g.wake_statue(x, y) { return }; if g.find_floor(x, y, k.STATUE) is .Some(j) { g.break_statue(j) }; msg = "The statue shatters." }
+    else if kd == DIG_BOULDER { if g.find_floor(x, y, k.BOULDER) is .Some(j) { g.fracture(j) }; msg = "The boulder falls apart." }
+    else if kd == DIG_TREE { msg = "You cut down the tree."; g.set_typ(x, y, k.ROOM); g.set_flags(x, y, 0); if g.one(5) { let f = g.rn2(3); let _ = g.mksobj_at(if f == 0 { k.APPLE } else if f == 1 { k.ORANGE } else { k.PEAR }, x, y); }; if g.is_race(k.PM_ELF) || g.is_role(k.PM_RANGER) { g.adjalign(- 1) } }
+    else if ty == k.STONE || ty == k.SCORR { msg = "You succeed in cutting away some rock."; g.set_typ(x, y, k.CORR); g.set_flags(x, y, 0); if g.is_level("earth") && g.one(3) { let _ = g.makemon(if g.one(2) { k.PM_EARTH_ELEMENTAL } else { k.PM_XORN }, x, y, MM_NOMSG); g.pline("The debris from your digging comes to life!") } }
+    else if is_wall(ty) {
+        msg = "You make an opening in the wall."
+        let shop = g.room_kind(x, y) >= k.SHOPBASE
+        if g.lvl.maze { g.set_typ(x, y, k.ROOM); g.set_flags(x, y, 0) } else if g.lvl.cavernous && !g.lvl.town { g.set_typ(x, y, k.CORR); g.set_flags(x, y, 0) } else { g.set_typ(x, y, k.DOOR); g.set_flags(x, y, k.D_NODOOR) }
+        if shop { g.shop_damage(x, y, 50, true); g.vision_stale = true; g.pline(msg); g.settle_damage("damage")?; return }
+    }
+    else if ty == k.SDOOR { let f = g.flags(x, y); g.reveal_door(x, y); if !has(f, k.D_TRAPPED) { g.set_flags(x, y, k.D_BROKEN) }; msg = "You break through a secret door!"; if has(f, k.D_TRAPPED) { g.set_flags(x, y, k.D_NODOOR); g.booby("door")? } }
+    else if g.door_shut(x, y) { msg = "You break through the door with ${g.yname(o)}."; let f = g.flags(x, y); g.set_flags(x, y, if has(f, k.D_TRAPPED) { k.D_NODOOR } else { k.D_BROKEN }); if g.shop_door_at(x, y) { g.shop_damage(x, y, 400, true); g.settle_damage("break")? }; if has(f, k.D_TRAPPED) { g.booby("door")? } }
+    g.vision_stale = true
+    if msg.len() > 0 { g.pline(msg) }
+}
+
+// ---- locks ------------------------------------------------------------------------------
+
+fn Game.use_key(mut g: Game, i: u64) fails { Stop } {
+    let boxes: Vec<i64> = []
+    for j in g.objs_at(g.u.x, g.u.y) { if g.lvl.objs[j].is_box() { boxes.push(g.lvl.objs[j].id) } }
+    let doors: i64 = 0
+    let only = Pos {}
+    for r in 0..8i64 { let (x, y) = (g.u.x + dx(r), g.u.y + dy(r)); if isok(x, y) && g.typ(x, y) == k.DOOR && g.door_shut(x, y) { doors += 1; only = Pos { x, y } } }
+    if boxes.len() > 0 && g.can_reach() {
+        for id in boxes {
+            let Some(j) = g.floor_by_id(id) else { continue }
+            let o = g.lvl.objs[j].clone()
+            let c = g.yn("There is ${g.doname(o)} here; ${if o.broken { "fix its lock" } else if o.locked { "unlock it" } else { "lock it" }}?", "ynq", 'q')?
+            if c == 'q' { return }
+            if c == 'n' { continue }
+            if o.broken { g.pline("You can't fix its broken lock with ${an(oname(g.inv[i].otyp))}."); return }
+            if g.inv[i].otyp == k.CREDIT_CARD && !o.locked { g.pline("You can't do that with a credit card."); return }
+            let t = g.inv[i].otyp
+            let ch = match t { k.CREDIT_CARD => g.acurr(k.A_DEX) + (if g.is_role(k.PM_ROGUE) { 20 } else { 0 }), k.LOCK_PICK => 4 * g.acurr(k.A_DEX) + (if g.is_role(k.PM_ROGUE) { 25 } else { 0 }), _ => 75 + g.acurr(k.A_DEX) }
+            if o.cursed { ch /= 2 }
+            g.did_move = true
+            g.task = .Some(Task { kind: J_LOCK, oid: g.inv[i].id, left: 50, total: 50, a: ch, b: id, verb: if o.locked { "unlocking the box" } else { "locking the box" } })
+            return
+        }
+        if doors == 0 { return }
+    }
+    if doors == 1 { g.pick_lock(i, only.x, only.y)?; return }
+    let Some((a, b, c)) = g.getdir("In what direction?")? else { return }
+    if c != 0 || a == 0 && b == 0 { g.pline("There doesn't seem to be any sort of lock there."); return }
+    g.pick_lock(i, g.u.x + a, g.u.y + b)?
+}
+/// Works on a door's lock.
+pub fn Game.pick_lock(mut g: Game, i: u64, x: i64, y: i64) fails { Stop } {
+    if g.no_hands() { g.pline("You can't hold ${g.yname(g.inv[i])}: you have no hands!"); return }
+    if g.u.trap > 0 && g.u.traptype == k.TT_PIT { g.pline("You can't reach over the edge of the pit."); return }
+    if g.mon_at(x, y) is .Some(m) { if g.sees_mon(m) && g.lvl.mons[m].ap != 1 { if g.inv[i].otyp == k.CREDIT_CARD && g.lvl.mons[m].shk is .Some(_) { g.verb("No checks, no credit, no problem.") } else { g.pline("I don't think ${g.mon_nam(m)} would appreciate that.") }; return } }
+    if !isok(x, y) || g.typ(x, y) != k.DOOR { g.pline("You ${if g.blind() { "feel" } else { "see" }} no ${if isok(x, y) && g.is_drawbridge_wall(x, y) { "lock on the drawbridge" } else { "door there" }}."); return }
+    let f = g.flags(x, y)
+    if f & (k.D_CLOSED | k.D_LOCKED) == 0 { g.pline(if has(f, k.D_ISOPEN) { "You cannot lock an open door." } else if has(f, k.D_BROKEN) { "This door is broken." } else { "This doorway has no door." }); return }
+    let t = g.inv[i].otyp
+    if t == k.CREDIT_CARD && !has(f, k.D_LOCKED) { g.pline("You can't lock a door with a credit card."); return }
+    if !g.yes("${if has(f, k.D_LOCKED) { "Unlock" } else { "Lock" }} it?")? { return }
+    let ch = match t { k.CREDIT_CARD => 2 * g.acurr(k.A_DEX) + (if g.is_role(k.PM_ROGUE) { 20 } else { 0 }), k.LOCK_PICK => 3 * g.acurr(k.A_DEX) + (if g.is_role(k.PM_ROGUE) { 30 } else { 0 }), _ => 70 + g.acurr(k.A_DEX) }
+    g.did_move = true
+    g.task = .Some(Task { kind: J_LOCK, oid: g.inv[i].id, x, y, left: 50, total: 50, a: ch, verb: if has(f, k.D_LOCKED) { "unlocking the door" } else { "locking the door" } })
+}
+pub fn Game.lock_turn(mut g: Game) fails { Stop } {
+    let Some(t0) = g.task else { return }
+    let t = t0.clone()
+    g.task = .None
+    let Some(i) = g.inv_by_id(t.oid) else { return }
+    if t.b > 0 { if g.floor_by_id(t.b) is .Some(j) { if g.lvl.objs[j].x != g.u.x || g.lvl.objs[j].y != g.u.y { return } } else { return } }
+    else if !next2(t.x, t.y, g.u.x, g.u.y) || !g.door_shut(t.x, t.y) { return }
+    t.left -= 1
+    if t.left <= 0 { g.pline("You give up your attempt at ${t.verb}."); g.exercise(k.A_DEX, true); return }
+    if g.rn2(100) >= t.a { g.task = .Some(move t); return }
+    let magic = g.inv[i].art == k.ART_MASTER_KEY_OF_THIEVERY && (g.is_role(k.PM_ROGUE) && !g.inv[i].cursed || g.inv[i].blessed)
+    let trapped = if t.b > 0 { if g.floor_by_id(t.b) is .Some(j) { g.lvl.objs[j].trapped } else { false } } else { has(g.flags(t.x, t.y), k.D_TRAPPED) }
+    if trapped && magic {
+        g.alert("You find a trap!")
+        if g.yes("Do you want to try to disarm it?")? { if g.floor_by_id(t.b) is .Some(j) { g.lvl.objs[j].trapped = false } else { g.set_flags(t.x, t.y, g.flags(t.x, t.y) & ~k.D_TRAPPED) }; g.good("You succeed in disarming the trap. The lock is unchanged."); g.exercise(k.A_WIS, true) } else { g.pline("You stop ${t.verb}."); g.exercise(k.A_WIS, false) }
+        return
+    }
+    g.good("You succeed in ${t.verb}.")
+    g.exercise(k.A_DEX, true)
+    if t.b > 0 { if g.floor_by_id(t.b) is .Some(j) { g.lvl.objs[j].locked = !g.lvl.objs[j].locked; g.lvl.objs[j].lknown = true; if g.lvl.objs[j].trapped { g.spring_box(j)? } }; return }
+    let f = g.flags(t.x, t.y)
+    if has(f, k.D_TRAPPED) { g.set_flags(t.x, t.y, k.D_NODOOR); g.vision_stale = true; g.booby("door")?; if g.shop_door_at(t.x, t.y) { g.shop_damage(t.x, t.y, 400, true) } }
+    else { g.set_flags(t.x, t.y, if has(f, k.D_LOCKED) { k.D_CLOSED } else { k.D_LOCKED }) }
+}
+/// Forces the lock of a box with the weapon in hand.
+pub fn Game.force_lock(mut g: Game) fails { Stop } {
+    if g.u.swallowed { g.pline("You can't force anything from inside here."); return }
+    let w = g.worn_i(k.W_WEP)
+    let ok = if w is .Some(i) { g.inv[i].is_weapon() && !g.inv[i].is_launcher() && !g.inv[i].is_ammo() && !g.inv[i].is_missile() && g.inv[i].otyp != k.AKLYS || g.inv[i].otyp == k.HEAVY_IRON_BALL } else { false }
+    if !ok { g.pline("You can't force anything ${if w is .None { "when not wielding a" } else { "without a proper" }} weapon."); return }
+    if !g.can_reach() { g.pline("You can't reach the floor."); return }
+    let i = w ?? 0
+    let blade = g.inv[i].is_blade() && !g.inv[i].is_pick()
+    let any = false
+    for j in g.objs_at(g.u.x, g.u.y) {
+        if !g.lvl.objs[j].is_box() { continue }
+        any = true
+        let o = g.lvl.objs[j].clone()
+        if o.broken || !o.locked { g.pline("There is ${g.doname(o)} here, but its lock is already ${if o.broken { "broken" } else { "unlocked" }}."); g.lvl.objs[j].lknown = true; continue }
+        g.lvl.objs[j].lknown = true
+        let c = g.yn("There is ${g.doname(o)} here; force its lock?", "ynq", 'q')?
+        if c == 'q' { return }
+        if c == 'n' { continue }
+        g.pline(if blade { "You force ${g.yname(g.inv[i])} into a crack and pry." } else { "You start bashing it with ${g.yname(g.inv[i])}." })
+        g.did_move = true
+        g.task = .Some(Task { kind: J_FORCE, oid: g.inv[i].id, left: 50, total: 50, a: ot(g.inv[i].otyp).ldam * 2, b: o.id, x: if blade { 1 } else { 0 }, verb: "forcing the lock" })
+        return
+    }
+    if !any { g.pline("There isn't anything here to force the lock of.") } else { g.pline("You decide not to force the issue.") }
+}
+pub fn Game.force_turn(mut g: Game) fails { Stop } {
+    let Some(t0) = g.task else { return }
+    let t = t0.clone()
+    g.task = .None
+    let Some(i) = g.inv_by_id(t.oid) else { return }
+    let Some(j) = g.floor_by_id(t.b) else { return }
+    if g.lvl.objs[j].x != g.u.x || g.lvl.objs[j].y != g.u.y || !has(g.inv[i].worn, k.W_WEP) { return }
+    t.left -= 1
+    if t.left <= 0 { g.pline("You give up your attempt to force the lock."); g.exercise(if t.x == 1 { k.A_DEX } else { k.A_STR }, true); return }
+    if t.x == 1 {
+        let o = g.inv[i].clone()
+        if g.rn2(1000 - ot(o.otyp).ldam * 10) > 992 - max(o.ero, o.ero2) * 10 && !o.cursed && o.art == 0 { g.bad("${if o.quan > 1 { "One of " } else { "" }}${cap(g.yname(o))} broke!"); g.useup(i); g.update_worn(); g.exercise(k.A_DEX, false); return }
+    } else { g.wake_nearby() }
+    if g.rn2(100) >= t.a { g.task = .Some(move t); return }
+    g.good("You succeed in forcing the lock.")
+    g.exercise(if t.x == 1 { k.A_DEX } else { k.A_STR }, true)
+    if t.x == 0 && g.one(3) && !(g.lvl.objs[j].otyp == k.CHEST && g.lvl.objs[j].spe == 2) {
+        g.bad("In fact, you've totally destroyed ${g.tname(g.lvl.objs[j])}.")
+        let b = g.lift(j)
+        for q in 0..b.contents.len() {
+            let c = std.mem.replace(mut b.contents[q], Obj {})
+            if c.cls == k.POTION_CLASS { g.hear("a muffled shatter."); g.potion_breaks(move c, g.u.x, g.u.y, false)?; continue }
+            if c.cls == k.SCROLL_CLASS && g.rn2(3) != 0 || c.otyp == k.EGG { continue }
+            c.worn = 0
+            g.place(move c, g.u.x, g.u.y)
+        }
+        return
+    }
+    g.lvl.objs[j].locked = false
+    g.lvl.objs[j].broken = true
+    g.lvl.objs[j].lknown = true
+    if g.lvl.objs[j].trapped { g.spring_box(j)? }
+}
+
+// ---- containers -------------------------------------------------------------------------
+
+/// Takes a carried or floor object out of the game's lists by id, to work on it.
+fn Game.borrow(mut g: Game, id: i64) -> (Obj, i64, u64) {
+    if g.inv_by_id(id) is .Some(i) { return (std.mem.replace(mut g.inv[i], Obj {}), 1, i) }
+    if g.floor_by_id(id) is .Some(j) { return (std.mem.replace(mut g.lvl.objs[j], Obj {}), 2, j) }
+    (Obj {}, 0, 0)
+}
+/// Opens a container for taking things out and putting them in. True if that took time.
+pub fn Game.open_container(mut g: Game, id: i64) -> bool fails { Stop } {
+    if g.no_hands() { g.pline("You have no hands!"); return false }
+    if !g.free_hand() { g.pline("You have no free hand."); return false }
+    let held = g.inv_by_id(id) is .Some(_)
+    let o = g.peek_obj(id)
+    let name = g.tname(o)
+    if o.otyp == k.BAG_OF_TRICKS { g.bad("You carefully open $name... It develops a huge set of teeth and bites you!"); let n = g.rnd(10); g.learn(k.BAG_OF_TRICKS); g.hit_physical(n, "a carnivorous bag")?; return true }
+    if o.locked {
+        g.pline(if o.lknown { "${cap(name)} is locked." } else { "Hmmm, $name turns out to be locked." })
+        g.mark_box(id, true, false)
+        if held { g.pline("You must put it down to unlock."); return false }
+        if g.unlock_tool() is .Some(i) { if g.yes("Unlock it with ${g.yname(g.inv[i])}?")? { let t = g.inv[i].otyp; let ch = match t { k.CREDIT_CARD => g.acurr(k.A_DEX) + (if g.is_role(k.PM_ROGUE) { 20 } else { 0 }), k.LOCK_PICK => 4 * g.acurr(k.A_DEX) + (if g.is_role(k.PM_ROGUE) { 25 } else { 0 }), _ => 75 + g.acurr(k.A_DEX) }; g.task = .Some(Task { kind: J_LOCK, oid: g.inv[i].id, left: 50, total: 50, a: if o.cursed { ch / 2 } else { ch }, b: id, verb: "unlocking the box" }); return true } }
+        return false
+    }
+    g.mark_box(id, true, false)
+    if o.trapped { if held { g.pline("You open $name...") }; if g.floor_by_id(id) is .Some(j) { g.spring_box(j)? } else if g.inv_by_id(id) is .Some(i) { let b = std.mem.replace(mut g.inv[i], Obj {}); let gone = g.chest_trap(mut b, false)?; g.inv[i] = move b; if gone { let _ = g.take_inv(i); } }; return true }
+    let used = false
+    if o.otyp == k.LARGE_BOX && o.spe == 1 { g.quantum_cat(id); used = true }
+    if (o.otyp == k.BAG_OF_HOLDING) && o.cursed && o.contents.len() > 0 { if g.bag_loses(id) { used = true } }
+    for _ in 0..64i64 {
+        let b = g.peek_obj(id)
+        if b.id == 0 { return true }
+        let list: Vec<Choice> = []
+        if b.contents.len() > 0 { list.push(Choice { id: - 1, text: "Take everything out", key: 'A' }); if b.contents.len() > 2 { list.push(Choice { id: - 2, text: "Take out several things", key: 'O' }) } }
+        if g.inv.len() > (if held { 1u64 } else { 0 }) { list.push(Choice { id: - 3, text: "Put things in", key: 'I' }) }
+        if b.contents.len() > 0 { list.push(Choice { header: true, text: "Take out just one" }); for c in b.contents { let q = g.obj_choice(c); q.key = 0; list.push(move q) } }
+        g.mark_box(id, true, true)
+        let Some(r) = g.pick_one("${cap(name)}${if b.contents.len() == 0 { " is empty" } else { "" }}", move list)? else { return used }
+        used = true
+        if r == - 1 { for c in b.contents { if !g.take_out(id, c.id, 0)? { break } }; if g.peek_obj(id).contents.len() == 0 { return true } }
+        else if r == - 2 { let l: Vec<Choice> = []; for c in b.contents { let q = g.obj_choice(c); q.key = 0; l.push(move q) }; for (c, n) in g.pick_many("Take out what?", move l)? { if !g.take_out(id, c, n)? { break } } }
+        else if r == - 3 { let l: Vec<Choice> = []; for c in g.inv { if c.id != id { l.push(g.obj_choice(c)) } }; for (c, n) in g.pick_many("Put in what?", move l)? { let k_ = g.stash(id, c, n)?; if k_ < 0 { return true }; if k_ == 0 { break } } }
+        else if r > 0 { let _ = g.take_out(id, r, 0)?; }
+    }
+    used
+}
+fn Game.peek_obj(g: Game, id: i64) -> Obj { if g.inv_by_id(id) is .Some(i) { return g.inv[i].clone() }; if g.floor_by_id(id) is .Some(j) { return g.lvl.objs[j].clone() }; Obj {} }
+fn Game.mark_box(mut g: Game, id: i64, lk: bool, ck: bool) { if g.inv_by_id(id) is .Some(i) { if lk { g.inv[i].lknown = true }; if ck { g.inv[i].cknown = true } } else if g.floor_by_id(id) is .Some(j) { if lk { g.lvl.objs[j].lknown = true }; if ck { g.lvl.objs[j].cknown = true } } }
+fn Game.put_back(mut g: Game, move o: Obj, place: i64, i: u64) { if place == 1 { g.inv[i] = move o } else if place == 2 { g.lvl.objs[i] = move o } }
+/// Moves one thing from a container into the pack. False if there is no room for it.
+fn Game.take_out(mut g: Game, id: i64, cid: i64, n: i64) -> bool fails { Stop } {
+    let b = g.peek_obj(id)
+    let held = g.inv_by_id(id) is .Some(_)
+    let c = Obj {}
+    for q in b.contents { if q.id == cid { c = q.clone() } }
+    if c.id == 0 { return true }
+    if c.otyp == k.CORPSE && c.mnum >= 0 && touch_petrifies(c.mnum) && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) { g.pline("You touch ${g.doname(c)} with your bare hands."); g.petrify("touching ${an(mname(c.mnum))} corpse bare-handed")?; return false }
+    let want = if n > 0 && n < c.quan { n } else { c.quan }
+    let fit = if held && b.otyp != k.BAG_OF_HOLDING { want } else { g.can_lift(c, want) }
+    if fit <= 0 || g.inv_full() && !g.would_merge(c) && c.cls != k.COIN_CLASS { g.pline(if fit <= 0 { "${cap(g.doname(c))} ${if c.quan == 1 { "is" } else { "are" }} too heavy for you to lift." } else { "Your pack has no room for anything more." }); return false }
+    if c.art > 0 { let tmp = c.clone(); let at_ = g.inv.len(); g.inv.push(move tmp); let ok = g.touch_art(at_)?; let _ = g.inv.pop() ?? Obj {}; if !ok { return true } }
+    let (bx, place, at_) = g.borrow(id)
+    let out = Obj {}
+    let shrinks = c.otyp == k.LOADSTONE
+    for q in 0..bx.contents.len() { if bx.contents[q].id == cid { if fit < c.quan && !shrinks { out = g.split(mut bx.contents[q], fit) } else { out = take_at(mut bx.contents, q) }; break } }
+    let ice = bx.otyp == k.ICE_BOX
+    g.put_back(move bx, place, at_)
+    if ice { g.thaw(mut out) }
+    out.x = g.u.x
+    out.y = g.u.y
+    if !held { if !g.shop_pickup(mut out)? { let (b2, p2, a2) = g.borrow(id); put_in(mut b2, move out); g.put_back(move b2, p2, a2); return false } }
+    let i = g.addinv(move out)
+    g.prinv(i)
+    g.update_worn()
+    true
+}
+/// Something leaving an ice box starts aging again.
+fn Game.thaw(mut g: Game, mut o: Obj) { o.age = g.moves - o.age; if o.otyp == k.CORPSE { g.start_rot(mut o) } }
+/// Puts something carried into a container: 1 done, 0 refused, -1 the container is gone.
+fn Game.stash(mut g: Game, id: i64, cid: i64, n: i64) -> i64 fails { Stop } {
+    let Some(i) = g.inv_by_id(cid) else { return 1 }
+    let o = g.inv[i].clone()
+    let b = g.peek_obj(id)
+    if b.id == 0 { return - 1 }
+    if o.worn & (BODY_GEAR | k.W_ACCESSORY | W_SKIN | k.W_BALL) != 0 { g.pline("You cannot stash something you are wearing."); return 1 }
+    if o.otyp == k.LOADSTONE && o.cursed { g.inv[i].bknown = true; g.pline("The stone won't leave your person."); return 1 }
+    if o.otyp == k.AMULET_OF_YENDOR || o.otyp == k.CANDELABRUM_OF_INVOCATION || o.otyp == k.BELL_OF_OPENING || o.otyp == k.SPE_BOOK_OF_THE_DEAD { g.pline("${cap(g.tname(o))} cannot be confined in such trappings."); return 1 }
+    if o.otyp == k.LEASH && o.use_n > 0 { g.pline("The leash is attached to your pet."); return 1 }
+    if has(o.worn, k.W_WEP) && g.welded() { g.inv[i].bknown = true; g.pline("${cap(g.yname(o))} is stuck to your hand!"); return 1 }
+    if o.otyp == k.ICE_BOX || o.is_box() || o.otyp == k.BOULDER || o.otyp == k.STATUE && o.mnum >= 0 && big(o.mnum) { g.pline("You cannot fit ${g.tname(o)} into ${g.tname(b)}."); return 1 }
+    let q = if n > 0 && n < o.quan { g.take_some(i, n) } else { g.take_inv(i) }
+    q.worn = 0
+    if q.lit { q.lit = false; g.pline("${cap(g.xname(q))} goes out."); g.vision_stale = true }
+    g.update_worn()
+    let held = g.inv_by_id(id) is .Some(_)
+    if !held && q.cls != k.COIN_CLASS { g.shop_drop(mut q)? }
+    if b.otyp == k.ICE_BOX { q.age = g.moves - q.age; if q.tkind == T_ROT || q.tkind == T_REVIVE || q.tkind == T_ZOMBIFY { q.tkind = 0 } }
+    else if b.otyp == k.BAG_OF_HOLDING && g.bag_bursts(q, 0) {
+        g.alert("As you put ${g.doname(q)} inside, you are blasted by a magical explosion!")
+        let (bx, place, at_) = g.borrow(id)
+        let sorted: Vec<Obj> = []
+        for z in 0..bx.contents.len() { sorted.push(std.mem.replace(mut bx.contents[z], Obj {})) }
+        for z in 0..q.contents.len() { sorted.push(std.mem.replace(mut q.contents[z], Obj {})) }
+        g.put_back(move bx, place, at_)
+        if g.inv_by_id(id) is .Some(z) { g.useup_all(z) } else if g.floor_by_id(id) is .Some(z) { let _ = g.lift(z) }
+        for z in 0..sorted.len() { let c = std.mem.replace(mut sorted[z], Obj {}); if g.one(13) { continue }; let p = g.near_spot(g.u.x, g.u.y, - 1) ?? Pos { x: g.u.x, y: g.u.y }; g.land(move c, p.x, p.y)? }
+        g.update_worn()
+        let d = g.d(6, 6)
+        g.losehp(d, "a magical explosion")?
+        return - 1
+    }
+    g.say(.Plain, "You put ${g.doname(q)} into ${g.tname(b)}.")
+    let (bx, place, at_) = g.borrow(id)
+    put_in(mut bx, move q)
+    g.put_back(move bx, place, at_)
+    g.after_change()?
+    1
+}
+fn Game.bag_bursts(mut g: Game, o: Obj, depth: i64) -> bool {
+    if (o.otyp == k.WAN_CANCELLATION || o.otyp == k.BAG_OF_TRICKS) && o.spe <= 0 { return false }
+    if (o.otyp == k.BAG_OF_HOLDING || o.otyp == k.BAG_OF_TRICKS || o.otyp == k.WAN_CANCELLATION) && g.rn2([1i64, 2, 4, 8, 16, 32, 64, 128][min(depth, 7).to_u64()]) <= depth { return true }
+    for c in o.contents { if g.bag_bursts(c, depth + 1) { return true } }
+    false
+}
+/// A cursed bag of holding eats some of what is in it.
+fn Game.bag_loses(mut g: Game, id: i64) -> bool {
+    let (b, place, at_) = g.borrow(id)
+    let keep: Vec<Obj> = []
+    let n: i64 = 0
+    for q in 0..b.contents.len() { let c = std.mem.replace(mut b.contents[q], Obj {}); if g.one(13) { n += 1; g.bad("${if g.blind() { "Something" } else { cap(g.doname(c)) }} ${if c.quan == 1 { "has" } else { "have" }} vanished!"); if c.unpaid { g.bill_lost(c) } } else { keep.push(move c) } }
+    b.contents = move keep
+    g.put_back(move b, place, at_)
+    n > 0
+}
+fn Game.quantum_cat(mut g: Game, id: i64) {
+    let (b, place, at_) = g.borrow(id)
+    b.spe = 0
+    let (x, y) = (g.u.x, g.u.y)
+    if g.one(2) {
+        let m = g.makemon(k.PM_HOUSECAT, x, y, MM_NOMSG | MM_PEACE)
+        if g.mon_i(m) is .Some(i) { g.lvl.mons[i].name = "Schroedinger's Cat"; g.good("The housecat inside the box is still alive!") }
+        let keep: Vec<Obj> = []
+        for q in 0..b.contents.len() { let c = std.mem.replace(mut b.contents[q], Obj {}); if c.otyp != k.CORPSE { keep.push(move c) } }
+        b.contents = move keep
+    } else { g.bad("The housecat inside the box is dead!"); for q in 0..b.contents.len() { if b.contents[q].otyp == k.CORPSE { b.contents[q].name = "Schroedinger's Cat"; b.contents[q].age = g.moves; let c = std.mem.replace(mut b.contents[q], Obj {}); g.start_rot(mut c); b.contents[q] = move c } } }
+    g.put_back(move b, place, at_)
+}
+/// The loot command: boxes underfoot, or a saddle on a neighbour.
+pub fn Game.loot(mut g: Game) fails { Stop } {
+    if g.no_hands() { g.pline("You have no hands!"); return }
+    if g.confused() && g.rn2(6) != 0 && g.loot_backwards()? { g.did_move = true; return }
+    let l: Vec<Choice> = []
+    for j in g.objs_at(g.u.x, g.u.y) { if g.lvl.objs[j].is_container() || g.lvl.objs[j].otyp == k.BAG_OF_TRICKS { l.push(g.obj_choice(g.lvl.objs[j])) } }
+    if l.len() > 0 {
+        if !g.can_reach() { g.pline("You can't reach the floor."); return }
+        let id = l[0].id
+        if l.len() > 1 { let Some(r) = g.pick_one("Loot which container?", move l)? else { return }; id = r }
+        if g.open_container(id)? { g.did_move = true }
+        return
+    }
+    if g.typ(g.u.x, g.u.y) == k.GRAVE { g.pline("You need to dig up the grave to effectively loot it..."); return }
+    for r in 0..8i64 {
+        let Some(i) = g.mon_at(g.u.x + dx(r), g.u.y + dy(r)) else { continue }
+        for q in 0..g.lvl.mons[i].inv.len() { if has(g.lvl.mons[i].inv[q].worn, k.W_SADDLE) && g.lvl.mons[i].id != g.u.steed {
+            if !g.yes("Do you want to remove the saddle from ${g.mon_nam(i)}?")? { return }
+            g.did_move = true
+            if g.lvl.mons[i].inv[q].cursed { g.pline("You can't. The saddle seems to be stuck to ${g.mon_nam(i)}."); return }
+            let s = take_at(mut g.lvl.mons[i].inv, q)
+            s.worn = 0
+            g.pline("You take the saddle off of ${g.mon_nam(i)}.")
+            g.hand_over(move s, "You drop it!")
+            return
+        } }
+    }
+    g.pline("You don't find anything here to loot.")
+}
+fn Game.loot_backwards(mut g: Game) -> bool fails { Stop } {
+    if g.one(3) { if g.inv.len() == 0 { return false }; let i = g.rn2(g.inv.len().to_i64()).to_u64(); g.pline("You find old loot:"); g.prinv(i); return true }
+    let n = g.gold()
+    if n == 0 { return false }
+    let _ = g.take_gold(max(g.rnd(5) * n / 5, 1))
+    let left = n - g.gold()
+    if g.typ(g.u.x, g.u.y) == k.THRONE { for j in 0..g.lvl.objs.len() { if g.lvl.objs[j].otyp == k.CHEST { g.verb("Thank you for your contribution to reduce the debt."); let c = g.mksobj(k.GOLD_PIECE, false, false); c.quan = left; put_in(mut g.lvl.objs[j], move c); return true } } }
+    g.mkgold(left, g.u.x, g.u.y)
+    g.pline("Ok, now there is loot here.")
+    true
+}
+/// Empties a container onto the floor.
+pub fn Game.tip(mut g: Game) fails { Stop } {
+    let l: Vec<Choice> = []
+    if g.can_reach() { for j in g.objs_at(g.u.x, g.u.y) { if g.lvl.objs[j].is_container() { l.push(g.obj_choice(g.lvl.objs[j])) } } }
+    for o in g.inv { if g.suits(o, F_TIP) { l.push(g.obj_choice(o)) } }
+    if l.len() == 0 { g.pline("You have nothing to tip over."); return }
+    let Some(id) = g.pick_one("Tip over what?", move l)? else { return }
+    let o = g.peek_obj(id)
+    if o.locked { g.pline("It's locked."); g.mark_box(id, true, false); return }
+    g.did_move = true
+    if g.inv_by_id(id) is .Some(i) {
+        if o.otyp == k.BAG_OF_TRICKS { for _ in 0..max(o.spe, 1) { if g.inv_by_id(id) is .Some(q) { g.bag_of_tricks(q, true) } }; return }
+        if o.otyp == k.HORN_OF_PLENTY { for _ in 0..max(o.spe, 1) { if g.inv_by_id(id) is .Some(q) { g.horn_spills(q)? } }; return }
+        let _ = i
+    }
+    if o.trapped { if g.floor_by_id(id) is .Some(j) { g.spring_box(j)? }; return }
+    if o.otyp == k.LARGE_BOX && o.spe == 1 { g.quantum_cat(id) }
+    g.mark_box(id, true, true)
+    let (b, place, at_) = g.borrow(id)
+    let sorted = std.mem.replace(mut b.contents, [])
+    g.put_back(move b, place, at_)
+    if sorted.len() == 0 { g.pline("It's empty."); return }
+    g.pline("${if sorted.len() > 1 { "Objects spill" } else { "An object spills" }} out:")
+    for q in 0..sorted.len() {
+        let c = std.mem.replace(mut sorted[q], Obj {})
+        if o.otyp == k.ICE_BOX { g.thaw(mut c) } else if o.otyp == k.BAG_OF_HOLDING && o.cursed && g.one(13) { g.bad("${cap(g.doname(c))} has vanished!"); continue }
+        g.pline("${cap(g.doname(c))}.")
+        if place == 1 { g.shop_drop(mut c)?; if c.quan <= 0 { continue } }
+        g.land(move c, g.u.x, g.u.y)?
+    }
+}
+/// A monster comes out of a bag of tricks.
+fn Game.bag_of_tricks(mut g: Game, i: u64, tipping: bool) {
+    if !tipping { g.did_move = true }
+    if g.inv[i].spe < 1 { g.pline(if tipping { "It's empty." } else { "Nothing happens." }); if tipping { g.inv[i].cknown = true }; return }
+    if !tipping { g.spend(i) } else { if g.inv[i].spe == 1 { g.usage(i, true) }; g.inv[i].spe -= 1 }
+    let any = false
+    for _ in 0..(if g.rn2(23) == 0 { g.rn1(7, 2) } else { 1 }) { let id = g.makemon(- 1, g.u.x, g.u.y, MM_NOMSG); if id > 0 && g.see_id(id) { any = true } }
+    if any { g.learn(k.BAG_OF_TRICKS) } else { g.pline("Nothing seems to happen.") }
+}
+fn Game.horn_of_plenty(mut g: Game, i: u64) fails { Stop } {
+    g.did_move = true
+    if g.inv[i].spe < 1 { g.pline("Nothing happens."); return }
+    g.spend(i)
+    let o = g.plenty(g.inv[i].bcsign())
+    g.good("${cap(g.aname(o))} ${o.v("spill")} out.")
+    g.learn(k.HORN_OF_PLENTY)
+    g.hand_over(move o, "It slips from your grasp!")
+}
+fn Game.plenty(mut g: Game, bc: i64) -> Obj {
+    let o = if g.rn2(13) == 0 { let p = g.mkobj(k.POTION_CLASS, false); for _ in 0..20 { if p.otyp != k.POT_SICKNESS { break }; p = g.mkobj(k.POTION_CLASS, false) }; p } else { let f = g.mkobj(k.FOOD_CLASS, false); if f.otyp == k.FOOD_RATION && g.rn2(7) == 0 { f.otyp = k.LUMP_OF_ROYAL_JELLY }; f }
+    if bc > 0 { o.bless() } else if bc < 0 { o.curse() }
+    o
+}
+fn Game.horn_spills(mut g: Game, i: u64) fails { Stop } { if g.inv[i].spe < 1 { g.pline("Nothing comes out."); return }; if g.inv[i].spe == 1 { g.usage(i, true) }; g.inv[i].spe -= 1; let o = g.plenty(g.inv[i].bcsign()); g.pline("${cap(g.aname(o))} ${o.v("spill")} out."); g.learn(k.HORN_OF_PLENTY); g.land(move o, g.u.x, g.u.y)? }
+
+// ---- cleaning and curing ----------------------------------------------------------------
+
+fn Game.use_towel(mut g: Game, i: u64) fails { Stop } {
+    if !g.free_hand() { g.pline("You have no free hand!"); return }
+    if has(g.inv[i].worn, k.W_TOOL) { g.pline("You cannot use it while you're wearing it!"); return }
+    if g.inv[i].cursed {
+        let r = g.rn2(3)
+        if r == 2 { g.did_move = true; g.bad("Your hands ${if g.timeout(k.GLIB) > 0 { "are filthier than ever" } else { "get slimy" }}!"); let n = g.rn1(10, 3); g.add_timeout(k.GLIB, n); return }
+        if r == 1 { g.did_move = true; if !g.wears(k.W_TOOL) { let n = g.rn1(10, 3); g.bad("Yecch! Your face ${if g.u.creamed > 0 { "has more" } else { "now has" }} gunk on it!"); g.u.creamed += n; g.make_blind(g.timeout(k.BLINDED) + n, true) } else { g.pline("You push your eyewear crooked.") }; return }
+    }
+    if g.timeout(k.GLIB) > 0 { g.did_move = true; g.set_timeout(k.GLIB, 0); g.good("You wipe off your ${if g.wears(k.W_ARMG) { "gloves" } else { "hands" }}."); return }
+    if g.u.creamed > 0 { g.did_move = true; let n = max(g.timeout(k.BLINDED) - g.u.creamed, 0); g.u.creamed = 0; if n == 0 { g.good("You've got the glop off."); g.make_blind(0, false) } else { g.pline("Your face feels clean now."); g.set_timeout(k.BLINDED, n) }; return }
+    if g.yes("Your face and hands are already clean. Cover your eyes with the towel?")? { g.put_on(i)? }
+}
+fn Game.use_unihorn(mut g: Game, i: u64) {
+    g.did_move = true
+    if g.inv[i].cursed {
+        let n = g.rn1(90, 10)
+        match g.rn2(13) / 2 {
+            0 => { let q = if g.timeout(k.SICK) > 0 { g.timeout(k.SICK) / 3 + 1 } else { g.rn1(g.acurr(k.A_CON), 20) }; g.make_sick(q, "a unicorn horn", false) }
+            1 => g.make_blind(g.timeout(k.BLINDED) + n, false),
+            2 => g.confuse(g.timeout(k.CONFUSION) + n, false),
+            3 => g.stun(g.timeout(k.STUNNED) + n, false),
+            4 => if g.timeout(k.VOMITING) > 0 { g.vomit() } else { g.make_vomiting(14, false) },
+            5 => g.hallucinate(g.timeout(k.HALLUC) + n, false),
+            _ => g.make_deaf(g.timeout(k.DEAF) + n),
+        }
+        return
+    }
+    let l: Vec<i64> = []
+    for p in [k.SICK, k.BLINDED, k.HALLUC, k.VOMITING, k.CONFUSION, k.STUNNED, k.DEAF] { if g.timeout(p) > (if p == k.BLINDED { g.u.creamed } else { 0 }) { l.push(p) } }
+    if l.len() == 0 { g.pline("Nothing happens."); return }
+    let q = min(g.rn2(g.d(2, if g.inv[i].blessed { 4 } else { 2 })), l.len().to_i64())
+    if q == 0 { g.pline("Nothing seems to happen."); return }
+    for _ in 0..q {
+        let j = g.rn2(l.len().to_i64()).to_u64()
+        let p = l.remove(j) ?? k.SICK
+        match p { k.SICK => g.make_sick(0, "", false), k.BLINDED => g.make_blind(g.u.creamed, false), k.HALLUC => g.hallucinate(0, false), k.VOMITING => g.make_vomiting(0, false), k.CONFUSION => g.confuse(0, false), k.STUNNED => g.stun(0, false), _ => g.make_deaf(0) }
+    }
+}
+fn Game.use_grease(mut g: Game, i: u64) fails { Stop } {
+    let slip = g.timeout(k.GLIB) > 0
+    if !slip && g.inv[i].spe <= 0 { g.did_move = true; g.pline("${cap(g.tname(g.inv[i]))} ${if g.inv[i].known { "is" } else { "seems to be" }} empty."); return }
+    if slip || (g.inv[i].cursed || g.prop(k.FUMBLING)) && g.one(2) { g.did_move = true; if !slip { g.spend(i) }; g.bad("${cap(g.tname(g.inv[i]))} slips from your fingers."); let o = g.take_inv(i); o.worn = 0; g.land(move o, g.u.x, g.u.y)?; return }
+    let cur = g.inv[i].cursed
+    let Some(p) = g.choose("Grease what?", g.letters(F_ANY), true, false)? else { return }
+    g.did_move = true
+    g.spend(i)
+    if p.i < 0 { let n = g.rn1(11, 5); g.add_timeout(k.GLIB, n); g.pline("You coat your fingers with grease."); return }
+    let j = p.i.to_u64()
+    if g.inv[j].worn & (k.W_ARM | k.W_ARMU) != 0 && g.wears(k.W_ARMC) || g.inv[j].worn == k.W_ARMU && g.wears(k.W_ARM) { g.pline("You can't reach that under what you wear over it."); return }
+    g.pline("You cover ${g.yname(g.inv[j])} with a thick layer of grease.")
+    g.inv[j].greased = true
+    if cur { let n = g.rn1(6, 10); g.add_timeout(k.GLIB, n); g.pline("Some of the grease gets all over your hands.") }
+}
+fn Game.use_jelly(mut g: Game, i: u64) fails { Stop } {
+    let eggs: Vec<u8> = []
+    for o in g.inv { if o.otyp == k.EGG { eggs.push(o.let_) } }
+    let Some(p) = g.choose("Rub the royal jelly on what?", move eggs, false, false)? else { return }
+    g.did_move = true
+    let j = p.i.to_u64()
+    let jelly = g.inv[i].clone()
+    g.pline("You smear royal jelly all over ${g.yname(g.inv[j])}.")
+    if g.inv[j].otyp != k.EGG { g.pline("Nothing happens.") } else {
+        let old = g.inv[j].mnum
+        let timed = g.inv[j].tkind != 0
+        if old == k.PM_KILLER_BEE { g.inv[j].mnum = k.PM_QUEEN_BEE }
+        if jelly.cursed { g.pline(if timed || g.inv[j].mnum != old { "The egg quivers feebly." } else { "Nothing seems to happen." }); g.inv[j].tkind = 0; g.inv[j].mnum = - 1 }
+        else if old >= 0 { if !timed { let e = std.mem.replace(mut g.inv[j], Obj {}); g.start_egg(mut e); g.inv[j] = move e }; if jelly.blessed && g.inv[j].spe == 0 { g.inv[j].spe = 2 }; g.pline("The egg quivers briefly.") }
+        else { g.pline("Nothing seems to happen.") }
+    }
+    g.useup_id(jelly.id)
+}
+
+// ---- lights -----------------------------------------------------------------------------
+
+fn Game.use_lamp(mut g: Game, i: u64) {
+    let o = g.inv[i].clone()
+    g.did_move = true
+    let lamp: str = if o.otyp == k.BRASS_LANTERN { "lantern" } else if o.is_candle() { "" } else { "lamp" }
+    if o.lit { g.inv[i].lit = false; g.vision_stale = true; g.pline(if lamp.len() > 0 { "Your $lamp is now off." } else { "You snuff out ${g.yname(o)}." }); return }
+    if g.u.underwater { g.pline(if lamp.len() > 0 { "This is not a diving lamp." } else { "Sorry, fire and water don't mix." }); return }
+    if !o.is_candle() && o.age <= 0 && o.otyp != k.MAGIC_LAMP || o.otyp == k.MAGIC_LAMP && o.spe == 0 { g.pline(if o.otyp == k.BRASS_LANTERN { "Your lantern is out of power." } else { "This lamp has no oil." }); return }
+    if o.cursed && g.one(2) {
+        if (o.otyp == k.OIL_LAMP || o.otyp == k.MAGIC_LAMP) && g.one(3) { g.bad("The lamp spills and covers your fingers with oil."); let n = g.d(2, 10); g.add_timeout(k.GLIB, n) } else { g.pline("${cap(g.yname(o))} ${o.v("flicker")} for a moment, then ${o.v("die")}.") }
+        return
+    }
+    g.inv[i].lit = true
+    g.vision_stale = true
+    if lamp.len() > 0 { g.usage(i, false); g.pline("Your $lamp is now on.") } else { g.pline("${cap(s_suffix(g.yname(o)))} flame${if o.quan > 1 { "s burn" } else { " burns" }}${if g.blind() { "." } else { " brightly!" }}"); if o.unpaid && o.age == 20 * ot(o.otyp).cost { g.verb("You burn ${if o.quan > 1 { "them" } else { "it" }}, you bought ${if o.quan > 1 { "them" } else { "it" }}!"); g.bill_used(i, o.quan) } }
+}
+fn Game.use_candle(mut g: Game, i: u64) fails { Stop } {
+    if g.u.swallowed { g.pline("You don't have enough elbow-room to maneuver."); return }
+    let c: Option<u64> = .None
+    for j in 0..g.inv.len() { if g.inv[j].otyp == k.CANDELABRUM_OF_INVOCATION && g.inv[j].spe < 7 { c = .Some(j) } }
+    let Some(j) = c else { g.use_lamp(i); return }
+    let o = g.inv[i].clone()
+    if !g.yes("Attach ${g.yname(o)} to ${g.tname(g.inv[j])}?")? { g.use_lamp(i); return }
+    g.did_move = true
+    let n = min(o.quan, 7 - g.inv[j].spe)
+    g.pline("You attach $n${if g.inv[j].spe == 0 { "" } else { " more" }} candle${if n == 1 { "" } else { "s" }} to ${g.tname(g.inv[j])}.")
+    if g.inv[j].spe == 0 || g.inv[j].age > o.age { g.inv[j].age = o.age }
+    g.inv[j].spe += n
+    if g.inv[j].spe == 7 { g.good("${cap(g.tname(g.inv[j]))} now has seven candles attached.") }
+    if g.inv[j].lit && !o.lit { g.pline("The new candle${if n == 1 { " magically ignites" } else { "s magically ignite" }}!") } else if !g.inv[j].lit && o.lit { g.pline("${if n > 1 { "They go" } else { "It goes" }} out.") }
+    if o.unpaid { g.verb("You use ${if n > 1 { "them" } else { "it" }}, you bought ${if n > 1 { "them" } else { "it" }}!"); g.bill_used(i, n) }
+    let q = g.take_some(i, n)
+    let _ = move q
+    g.vision_stale = true
+}
+fn Game.use_candelabrum(mut g: Game, i: u64) {
+    g.did_move = true
+    let n = g.inv[i].spe
+    let s: str = if n == 1 { "candle" } else { "candles" }
+    if g.inv[i].lit { g.pline("You snuff the $s."); g.inv[i].lit = false; g.vision_stale = true; return }
+    if n <= 0 { g.pline("This candelabrum has no candles. To attach some, apply them instead."); return }
+    if g.u.underwater { g.pline("You cannot make fire under water."); return }
+    if g.u.swallowed || g.inv[i].cursed { g.pline("The $s ${if n == 1 { "flickers for a moment, then dies" } else { "flicker for a moment, then die" }}."); return }
+    if n < 7 { g.pline("There ${if n == 1 { "is" } else { "are" }} only $n $s in ${g.tname(g.inv[i])}. ${if n == 1 { "It is" } else { "They are" }} lit, and shine dimly.") } else { g.good("${cap(s_suffix(g.tname(g.inv[i])))} $s burn${if g.blind() { "." } else { " brightly!" }}") }
+    if !g.on_inv_spot() { g.pline("The $s ${if n == 1 { "is" } else { "are" }} being rapidly consumed!"); g.inv[i].age = max((g.inv[i].age + 1) / 2, 1) } else if n == 7 { g.alert("${cap(g.tname(g.inv[i]))} glows with a strange light!"); g.inv[i].known = true }
+    g.inv[i].lit = true
+    g.vision_stale = true
+}
+/// Whether the hero stands where the invocation has to be performed.
+pub fn Game.on_inv_spot(g: Game) -> bool { g.lvl.inv_pos.x > 0 && g.lvl.inv_pos.x == g.u.x && g.lvl.inv_pos.y == g.u.y && !g.u.invoked }
+fn Game.light_oil(mut g: Game, i: u64) {
+    if g.u.swallowed { g.pline("You don't have enough elbow-room to maneuver."); return }
+    g.did_move = true
+    if g.inv[i].lit { g.pline("You snuff the lit potion."); g.inv[i].lit = false; g.vision_stale = true; return }
+    if g.u.underwater { g.pline("There is not enough oxygen to sustain a fire."); return }
+    g.pline("You light ${if g.inv[i].quan > 1 { "a" } else { "your" }} potion. It gives off a dim light.")
+    g.learn(k.POT_OIL)
+    if g.inv[i].quan > 1 { let q = g.take_some(i, 1); q.lit = true; if q.age <= 0 || q.age > 400 { q.age = 400 }; g.hand_over(move q, "You drop it!") } else { g.inv[i].lit = true; if g.inv[i].age <= 0 || g.inv[i].age > 400 { g.inv[i].age = 400 } }
+    g.vision_stale = true
+}
+/// Rubbing a lamp, or a stone.
+pub fn Game.rub(mut g: Game) fails { Stop } {
+    if g.no_hands() { g.pline("You aren't able to rub anything without hands."); return }
+    let Some(p) = g.choose("Rub what?", g.letters(F_RUB), false, false)? else { return }
+    g.rub_i(p.i.to_u64())?
+}
+pub fn Game.rub_i(mut g: Game, i: u64) fails { Stop } {
+    let t = g.inv[i].otyp
+    if t >= k.LUCKSTONE && t <= k.FLINT { g.use_stone(i)?; return }
+    if t == k.LUMP_OF_ROYAL_JELLY { g.use_jelly(i)?; return }
+    if t != k.OIL_LAMP && t != k.MAGIC_LAMP && t != k.BRASS_LANTERN { g.pline("Sorry, I don't know how to use that."); return }
+    if !g.wield_tool(i, 1)? { return }
+    let Some(w) = g.worn_i(k.W_WEP) else { return }
+    g.did_move = true
+    if t == k.MAGIC_LAMP {
+        if g.inv[w].spe > 0 && g.one(3) { g.usage(w, true); g.learn(k.MAGIC_LAMP); g.inv[w].otyp = k.OIL_LAMP; g.inv[w].spe = 0; g.inv[w].age = g.rn1(500, 1000); let o = g.inv[w].clone(); g.bottle_djinni(o)?; return }
+        g.pline(if g.one(2) { "Nothing happens." } else { "You ${if g.blind() { "smell" } else { "see a puff of" }} smoke." })
+    } else if t == k.BRASS_LANTERN { g.pline("Rubbing the electric lamp is not particularly rewarding. Anyway, nothing exciting happens.") } else { g.pline("Nothing happens.") }
+}
+fn Game.use_stone(mut g: Game, i: u64) fails { Stop } {
+    let Some(p) = g.choose("Rub on the stone what?", g.letters(F_ANY), false, false)? else { return }
+    let j = p.i.to_u64()
+    let s = g.inv[i].clone()
+    let o = g.inv[j].clone()
+    if i == j && o.quan == 1 { g.pline("You can't rub ${g.tname(o)} on itself."); return }
+    g.did_move = true
+    let gray = o.otyp >= k.LUCKSTONE && o.otyp <= k.FLINT
+    if s.otyp == k.TOUCHSTONE && s.cursed && o.cls == k.GEM_CLASS && !gray && g.rn2(100) >= 80 { g.bad("A sharp crack shatters ${if o.quan > 1 { "one of " } else { "" }}${g.tname(o)}."); g.useup(j); return }
+    if g.blind() { g.pline("\"scritch, scritch\""); return }
+    if g.hallu() { g.pline("Oh wow, man: Fractals!"); return }
+    let m = o.t().mat
+    let gemlike = o.cls == k.GEM_CLASS || o.cls == k.RING_CLASS && (m == k.GEMSTONE || m == k.MINERAL)
+    let st: str = if s.quan > 1 { "stones" } else { "stone" }
+    if gemlike {
+        if s.otyp != k.TOUCHSTONE { g.pline("You make scratch marks on the $st."); return }
+        if o.cls == k.GEM_CLASS && (s.blessed || !s.cursed && (g.is_role(k.PM_ARCHEOLOGIST) || g.is_race(k.PM_GNOME))) { g.learn(k.TOUCHSTONE); g.learn(o.otyp); g.prinv(j); return }
+        let c = color_word(ot(o.otyp).color)
+        g.pline(if m == k.GLASS { "You make $c scratch marks on the $st." } else { "You see $c streaks on the $st." })
+        return
+    }
+    match m {
+        k.CLOTH => g.pline("${cap(g.tname(s))} ${s.v("look")} a little more polished now."),
+        k.LIQUID => g.pline("${cap(g.tname(s))} ${if s.quan == 1 { "is" } else { "are" }} a little wetter now."),
+        k.WAX => g.pline("You see waxy streaks on the $st."),
+        k.WOOD => g.pline("You see wooden streaks on the $st."),
+        k.GOLD => g.pline("You make golden scratch marks on the $st."),
+        k.SILVER => g.pline("You make silvery scratch marks on the $st."),
+        _ => g.pline(if s.otyp != k.TOUCHSTONE { "You make scratch marks on the $st." } else { "\"scritch, scritch\"" }),
+    }
+}
+pub fn color_word(c: i64) -> str { let v = ["black", "red", "green", "brown", "blue", "magenta", "cyan", "gray", "transparent", "orange", "bright green", "yellow", "bright blue", "bright magenta", "bright cyan", "white"]; if c >= 0 && c < 16 { v[c.to_u64()].clone() } else { "gray" } }
+
+// ---- seeing and hearing -----------------------------------------------------------------
+
+fn Game.use_stethoscope(mut g: Game, i: u64) fails { Stop } {
+    if g.deaf() { g.pline("You can't hear anything!"); return }
+    if !g.free_hand() { g.pline("You have no free hand."); return }
+    let Some((a, b, c)) = g.getdir("Listen in what direction?")? else { return }
+    // The first use in a turn is free.
+    if g.stetho == g.moves { g.did_move = true }
+    g.stetho = g.moves
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(m) { g.pline(g.mon_report(m)) }; return }
+    if c != 0 { if c > 0 && g.mon_i(g.u.steed) is .Some(m) { g.pline(g.mon_report(m)); return }; if c < 0 || !g.can_reach() { g.pline("You can't reach the ${if c < 0 { "ceiling" } else { "floor" }}."); return }; if !g.sounds_dead(g.u.x, g.u.y) { g.pline(if g.is_level("castle") { "You hear the crackling of hellfire." } else { "The floor seems healthy enough." }) }; return }
+    if g.inv[i].cursed && g.one(2) { g.hear("your heart beat."); return }
+    if a == 0 && b == 0 { g.pline("${g.u.name}: level ${g.u.level}, HP ${g.hp_now()}(${g.hp_max()}), AC ${g.u.ac}, ${align_word(g.u.align)}."); return }
+    let (x, y) = (g.u.x + a, g.u.y + b)
+    if !isok(x, y) { g.hear("a faint typing noise."); return }
+    if g.mon_at(x, y) is .Some(m) {
+        if g.lvl.mons[m].hidden || g.lvl.mons[m].ap == 1 || g.lvl.mons[m].ap == 2 { g.lvl.mons[m].hidden = false; g.lvl.mons[m].ap = 0; g.alert("That is really ${an(mname(g.lvl.mons[m].num))}!") }
+        g.pline(g.mon_report(m))
+        if !g.sees_mon(m) { g.mark_unseen(x, y) }
+        return
+    }
+    g.unmark(x, y)
+    if g.typ(x, y) == k.SDOOR { g.hear("a hollow sound. This must be a secret door!"); g.reveal_door(x, y); g.vision_stale = true; return }
+    if g.typ(x, y) == k.SCORR { g.hear("a hollow sound. This must be a secret passage!"); g.set_typ(x, y, k.CORR); g.vision_stale = true; return }
+    if !g.sounds_dead(x, y) { g.pline("You hear nothing special.") }
+}
+fn Game.sounds_dead(mut g: Game, x: i64, y: i64) -> bool {
+    if g.find_floor(x, y, k.CORPSE) is .Some(j) { let c = g.lvl.objs[j].clone(); if g.is_role(k.PM_HEALER) { g.did_move = false }; if c.tkind == T_REVIVE { g.pline("You hear a faint heartbeat: this ${mname(c.mnum)} corpse is not quite dead.") } else { g.pline("You determine that ${if c.quan == 1 { "it is" } else { "they are" }} dead.") }; return true }
+    if g.find_floor(x, y, k.STATUE) is .Some(j) { g.pline("The statue of ${an(mname(max(g.lvl.objs[j].mnum, 0)))} is in ${if g.is_role(k.PM_HEALER) { "fine" } else { "rather stable" }} condition for a statue."); return true }
+    false
+}
+/// A one-line account of a monster's condition.
+pub fn Game.mon_report(g: Game, i: u64) -> str {
+    let m = g.lvl.mons[i].clone()
+    let s: str = "${if m.name.len() > 0 { "${m.name} the " } else { "" }}${mname_sex(m.num, m.female)}"
+    let t: str = "${cap(s)} (${align_word(sgn(g.leaning(m.num)))}): level ${m.lev}, HP ${m.hp}(${m.hpmax}), AC ${m.ac()}"
+    if m.tame > 0 { t.push(if m.tame >= 15 { ", very tame" } else { ", tame" }); if m.edog is .Some(e) { t.push(if e.hungrytime < g.moves { ", hungry" } else { "" }) } } else if m.peaceful { t.push(", peaceful") }
+    if m.eating > 0 { t.push(", eating") }
+    if m.cancelled { t.push(", cancelled") }
+    if m.conf { t.push(", confused") }
+    if m.blind() { t.push(", blind") }
+    if m.stun { t.push(", stunned") }
+    if m.sleeping { t.push(", asleep") } else if m.frozen > 0 { t.push(", can't move") } else if m.wait { t.push(", meditating") }
+    if m.flee { t.push(", scared") }
+    if m.trapped { t.push(", trapped") }
+    if m.speed > 0 { t.push(", fast") } else if m.speed < 0 { t.push(", slow") }
+    if m.invis { t.push(", invisible") }
+    if m.id == g.u.stuck { t.push(if g.u.swallowed { ", engulfing you" } else { ", holding you" }) }
+    if m.id == g.u.steed { t.push(", carrying you") }
+    t.push(".")
+    t
+}
+fn Game.use_mirror(mut g: Game, i: u64) fails { Stop } {
+    let Some((a, b, c)) = g.getdir("Aim the mirror in what direction?")? else { return }
+    g.did_move = true
+    let see = !g.blind() && (!g.invisible() || g.sees_invis())
+    let name = oname(g.inv[i].otyp)
+    if g.inv[i].cursed && g.one(2) { g.pline(if g.blind() { "Nothing seems to happen." } else { "The $name fogs up and doesn't reflect!" }); return }
+    if a == 0 && b == 0 && c == 0 {
+        if !see { g.pline("You can't see your face."); return }
+        if g.form() == k.PM_FLOATING_EYE { if g.free_action() { g.pline("You stiffen momentarily under your gaze.") } else { g.bad("Yikes! You've frozen yourself!"); let n = g.rnd(36 - g.u.level); g.helpless_for(n, "gazing into a mirror", "") } }
+        else if is_vampire(g.form()) { g.pline("You don't have a reflection.") }
+        else if g.form() == k.PM_UMBER_HULK { g.pline("Huh? That doesn't look like you!"); let n = g.d(3, 4); g.confuse(g.timeout(k.CONFUSION) + n, false) }
+        else if g.hallu() { g.pline("You look ${g.hcolor("")}.") } else if g.timeout(k.SICK) > 0 { g.pline("You look peaked.") } else if g.u.hstate >= 3 { g.pline("You look undernourished.") } else if g.poly() { g.pline("You look like ${an(mname(g.form()))}.") } else { let q = g.acurr(k.A_CHA); g.pline("You look as ${if q > 14 { if g.u.female { "beautiful" } else { "handsome" } } else if q > 9 { "cute" } else if q > 6 { "plain" } else if q > 3 { "homely" } else { "ugly" }} as ever.") }
+        return
+    }
+    if g.u.swallowed { if see { if g.mon_i(g.u.stuck) is .Some(m) { g.pline("You reflect ${s_suffix(g.mon_nam(m))} insides.") } }; return }
+    if c != 0 { if see { g.pline("You reflect the ${if c > 0 { "floor" } else { "ceiling" }}.") }; return }
+    let f = g.fly(g.u.x, g.u.y, a, b, 80, true)
+    let Some(m) = f.hit else { return }
+    let n = g.lvl.mons[m].num
+    if f1(n, k.M1_NOEYES) { return }
+    let vis = g.sees_mon_plain(m)
+    let able = !g.lvl.mons[m].cancelled && (!g.lvl.mons[m].invis || f1(n, k.M1_SEE_INVIS))
+    let nm = g.Mon_nam(m)
+    if g.lvl.mons[m].sleeping { if vis { g.pline("$nm is too tired to look at your $name.") } }
+    else if g.lvl.mons[m].blind() { if vis { g.pline("$nm can't see anything right now.") } }
+    else if g.invisible() && !f1(n, k.M1_SEE_INVIS) { if vis { g.pline("$nm fails to notice your $name.") } }
+    else if mt(n).sym == k.S_VAMPIRE || mt(n).sym == k.S_GHOST { if vis { g.pline("$nm doesn't have a reflection.") } }
+    else if able && n == k.PM_MEDUSA { if g.lvl.mons[m].reflects() { g.pline("The gaze is reflected away by ${s_suffix(g.mon_nam(m))} gear!"); return }; if vis { g.good("$nm is turned to stone!") }; g.stone_mon(m, true)? }
+    else if able && n == k.PM_FLOATING_EYE { let q = if g.rn2(4) == 0 { 120 } else { g.d(max(g.lvl.mons[m].lev, 1), mt(n).atk[0].d) }; if vis { g.good("$nm is frozen by its reflection.") } else { g.hear("something stop moving.") }; g.lvl.mons[m].frozen = min(g.lvl.mons[m].frozen + q, 127) }
+    else if able && n == k.PM_UMBER_HULK { if vis { g.pline("$nm confuses itself!") }; g.lvl.mons[m].conf = true }
+    else if able && (mt(n).sym == k.S_NYMPH || n == k.PM_AMOROUS_DEMON) { g.bad(if vis { "$nm admires ${if g.lvl.mons[m].female { "herself" } else { "himself" }} in your $name, and takes it!" } else { "It steals your $name!" }); let o = g.take_inv(i); mon_take(mut g.lvl.mons[m], move o); if !g.lvl.noteleport { let _ = g.rloc(m); } }
+    else if mt(n).sym != k.S_UNICORN && !humanoid(n) && !demon(n) && able && g.rn2(5) != 0 { if g.lvl.mons[m].frozen > 0 { if vis { g.pline("You discern no obvious reaction from ${g.mon_nam(m)}.") } } else { if vis { g.pline("$nm is frightened by its reflection.") }; let q = g.d(2, 4); g.monflee(m, q, false, false) } }
+    else if vis { g.pline("$nm ignores ${his(g.lvl.mons[m])} reflection.") }
+}
+fn Game.use_camera(mut g: Game, i: u64) fails { Stop } {
+    if g.u.underwater { g.pline("Using your camera underwater would void the warranty."); return }
+    let Some((a, b, c)) = g.getdir("Take a picture in what direction?")? else { return }
+    g.did_move = true
+    if g.inv[i].spe <= 0 { g.pline("Nothing happens."); return }
+    g.spend(i)
+    if g.inv[i].cursed && g.one(2) || a == 0 && b == 0 && c == 0 { if !g.blind() { g.bad("You take a picture of yourself, and the flash blinds you!"); let n = g.rnd(25); g.make_blind(g.timeout(k.BLINDED) + n, true) }; return }
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(m) { g.pline("You take a picture of ${s_suffix(g.mon_nam(m))} insides.") }; return }
+    if c != 0 { g.pline("You take a picture of the ${if c > 0 { "floor" } else { "ceiling" }}."); return }
+    let f = g.fly(g.u.x, g.u.y, a, b, 80, true)
+    if f.hit is .Some(m) { g.flash_mon(m)? }
+}
+/// A bright flash in a monster's eyes.
+pub fn Game.flash_mon(mut g: Game, m: u64) fails { Stop } {
+    let n = g.lvl.mons[m].num
+    if g.lvl.mons[m].sleeping && !g.lvl.mons[m].blind() { g.lvl.mons[m].sleeping = false; if g.sees_mon(m) { g.pline("The flash awakens ${g.mon_nam(m)}.") }; return }
+    if mt(n).sym == k.S_LIGHT || f1(n, k.M1_NOEYES) || g.lvl.mons[m].blind() { return }
+    if g.sees_mon(m) { g.good("${g.Mon_nam(m)} is blinded by the flash!") }
+    let d = g.udist(g.lvl.mons[m].x, g.lvl.mons[m].y)
+    if n == k.PM_GREMLIN { let q = g.rnd(5); g.lvl.mons[m].hp -= min(q, g.lvl.mons[m].hp - 1); if g.sees_mon(m) { g.pline("${g.Mon_nam(m)} cries out in pain!") } }
+    if g.lvl.mons[m].hp <= 0 { return }
+    g.wakeup(m, true)
+    if d < 9 && g.lvl.mons[m].shk is .None && g.rn2(4) != 0 { let q = g.rnd(100); g.monflee(m, q, false, true) }
+    g.lvl.mons[m].blinded = if d < 3 { 50 } else { g.rnd(1 + 50 / d) }
+}
+fn Game.crystal_ball(mut g: Game, i: u64) fails { Stop } {
+    if g.blind() { g.pline("Too bad you can't see ${g.tname(g.inv[i])}."); return }
+    g.did_move = true
+    let art = g.inv[i].art > 0
+    if (g.rnd(if art { 8 } else { 20 }) > g.acurr(k.A_INT) || g.inv[i].cursed) && g.inv[i].spe > 0 {
+        let r = g.rnd(if art { 4 } else { 5 })
+        let n = g.rnd(100)
+        g.spend(i)
+        match r {
+            1 => g.pline("${cap(g.tname(g.inv[i]))} is too much to comprehend!"),
+            2 => { g.pline("${cap(g.tname(g.inv[i]))} confuses you!"); g.confuse(g.timeout(k.CONFUSION) + n, true) }
+            3 => { g.bad("${cap(g.tname(g.inv[i]))} damages your vision!"); g.make_blind(g.timeout(k.BLINDED) + n, true) }
+            4 => { g.pline("${cap(g.tname(g.inv[i]))} zaps your mind!"); g.hallucinate(g.timeout(k.HALLUC) + n, true) }
+            _ => { g.bad("${cap(g.tname(g.inv[i]))} explodes!"); g.useup(i); let q = g.rnd(30); g.losehp(q, "an exploding crystal ball")? }
+        }
+        return
+    }
+    if g.hallu() { if g.inv[i].spe <= 0 { g.pline("All you see is funky colored haze.") } else { g.spend(i); g.pline(["You grok some groovy globs of incandescent lava.", "Whoa! Psychedelic colors, man!", "The crystal pulses with sinister green light!", "You see goldfish swimming above fluorescent rocks.", "You see tiny snowflakes spinning around a miniature farmhouse.", "Oh wow... like a kaleidoscope!"][g.rn2(6).to_u64()]) }; return }
+    let l: Vec<Choice> = [Choice { id: 100, text: "Monsters", key: 'm' }, Choice { id: 101, text: "Traps", key: '^' }, Choice { header: true, text: "Objects" }]
+    for c in [k.WEAPON_CLASS, k.ARMOR_CLASS, k.RING_CLASS, k.AMULET_CLASS, k.TOOL_CLASS, k.FOOD_CLASS, k.POTION_CLASS, k.SCROLL_CLASS, k.SPBOOK_CLASS, k.WAND_CLASS, k.COIN_CLASS, k.GEM_CLASS] { l.push(Choice { id: c, text: cap(data.OCLASSES[c.to_u64()].name), key: 0 }) }
+    let Some(r) = g.pick_one("What do you look for?", move l)? else { g.did_move = false; return }
+    g.pline("You peer into ${g.tname(g.inv[i])}...")
+    g.helpless_for(g.rnd(if g.is_role(k.PM_WIZARD) { 3 } else { 10 }), "gazing into a crystal ball", if g.inv[i].spe <= 0 { "The vision is unclear." } else { "You finish your crystal-gazing." })
+    if g.inv[i].spe <= 0 { return }
+    g.spend(i)
+    g.learn(k.CRYSTAL_BALL)
+    let ok = if r == 100 { g.detect_monsters(false)? } else if r == 101 { g.detect_traps(false) } else { g.detect_objects(false, false, r) }
+    if !ok { if g.one(100) { g.pline("You see the Wizard of Yendor gazing out at you.") } else { g.pline("The vision is unclear.") } }
+}
+
+// ---- pets and monsters ------------------------------------------------------------------
+
+fn Game.whistle(mut g: Game, i: u64, magic: bool) {
+    if !g.can_blow() { g.pline("You are incapable of using the whistle."); return }
+    g.did_move = true
+    let cur = g.inv[i].cursed
+    if g.u.underwater && !magic { g.pline("You blow bubbles through ${g.yname(g.inv[i])}."); return }
+    if !magic { g.pline("You produce a ${if cur { "shrill" } else { "high" }} whistling sound."); g.wake_nearby(); return }
+    if cur && g.one(2) { g.pline("You produce a high-pitched humming noise."); g.wake_nearby(); return }
+    g.pline("You produce a ${if g.hallu() { "normal" } else { "strange" }} whistling sound.")
+    let n: i64 = 0
+    for m in 0..g.lvl.mons.len() {
+        if g.lvl.mons[m].hp <= 0 || g.lvl.mons[m].tame == 0 || g.lvl.mons[m].id == g.u.steed { continue }
+        g.lvl.mons[m].trapped = false
+        g.lvl.mons[m].sleeping = false
+        if g.lvl.mons[m].edog is .Some(e) { let q = e; q.whistle = g.moves; g.lvl.mons[m].edog = .Some(q) }
+        if next2(g.lvl.mons[m].x, g.lvl.mons[m].y, g.u.x, g.u.y) { continue }
+        if g.near_spot(g.u.x, g.u.y, g.lvl.mons[m].num) is .Some(p) { let was = g.sees_mon(m); g.put_mon(m, p.x, p.y); if !was || g.sees_mon(m) { n += 1 } }
+    }
+    if n > 0 { g.learn(k.MAGIC_WHISTLE); g.vision_stale = true }
+}
+fn Game.use_leash(mut g: Game, i: u64) fails { Stop } {
+    if g.u.swallowed { g.pline("You can't do that from inside."); return }
+    let id = g.inv[i].use_n
+    if id > 0 { if g.mon_i(id) is .Some(m) { if g.inv[i].cursed { g.pline("The leash would not come off!"); g.inv[i].bknown = true; g.did_move = true; return }; g.lvl.mons[m].leashed = false; g.pline("You remove the leash from ${g.mon_nam(m)}.") }; g.inv[i].use_n = 0; g.did_move = true; return }
+    let n: i64 = 0
+    for o in g.inv { if o.otyp == k.LEASH && o.use_n > 0 { n += 1 } }
+    if n >= 2 { g.pline("You cannot leash any more pets."); return }
+    let Some((a, b, _)) = g.getdir("Leash the pet in what direction?")? else { return }
+    if a == 0 && b == 0 { g.pline("Leash yourself? Very funny..."); return }
+    g.did_move = true
+    let Some(m) = g.mon_at(g.u.x + a, g.u.y + b) else { g.pline("There is no creature there."); return }
+    if g.lvl.mons[m].tame == 0 { g.pline("${g.Mon_nam(m)} ${if g.lvl.mons[m].peaceful { "won't let you do that" } else { "is not tame" }}."); return }
+    if g.lvl.mons[m].leashed { g.pline("This ${mname(g.lvl.mons[m].num)} is already leashed."); return }
+    if f1(g.lvl.mons[m].num, k.M1_UNSOLID) || f1(g.lvl.mons[m].num, k.M1_NOLIMBS) && f1(g.lvl.mons[m].num, k.M1_NOHEAD) { g.pline("The leash won't fit onto ${g.mon_nam(m)}."); return }
+    g.pline("You slip the leash around ${g.mon_nam(m)}.")
+    g.lvl.mons[m].leashed = true
+    g.inv[i].use_n = g.lvl.mons[m].id
+    g.lvl.mons[m].sleeping = false
+}
+fn Game.use_saddle(mut g: Game, i: u64) fails { Stop } {
+    let Some((a, b, c)) = g.getdir("Saddle the creature in what direction?")? else { return }
+    if a == 0 && b == 0 { g.pline("Saddle yourself? Very funny..."); return }
+    g.did_move = true
+    let _ = c
+    let at_ = g.mon_at(g.u.x + a, g.u.y + b)
+    let Some(m) = at_ else { g.pline("I see nobody there."); return }
+    if !g.sees_mon(m) { g.pline("I see nobody there."); return }
+    let n = g.lvl.mons[m].num
+    for o in g.lvl.mons[m].inv { if has(o.worn, k.W_SADDLE) { g.pline("${g.Mon_nam(m)} doesn't need another one."); return } }
+    if touch_petrifies(n) && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) { g.pline("You touch ${g.mon_nam(m)}."); g.petrify("attempting to saddle ${an(mname(n))}")?; return }
+    if n == k.PM_AMOROUS_DEMON { g.pline("Shame on you!"); g.exercise(k.A_WIS, false); return }
+    if g.lvl.mons[m].shk is .Some(_) || g.lvl.mons[m].priest is .Some(_) || g.lvl.mons[m].guard || g.lvl.mons[m].minion { g.pline("I think ${g.mon_nam(m)} would mind."); return }
+    if !can_saddle(n) { g.pline("You can't saddle such a creature."); return }
+    let t = g.lvl.mons[m].tame
+    let ch = g.acurr(k.A_DEX) + g.acurr(k.A_CHA) / 2 + 2 * t + g.u.level * (if t > 0 { 20 } else { 5 })
+    if t == 0 { ch -= 10 * g.lvl.mons[m].lev }
+    if g.is_role(k.PM_KNIGHT) { ch += 20 }
+    let s = g.skill(k.P_RIDING)
+    ch += if s >= k.P_EXPERT { 30 } else if s >= k.P_SKILLED { 15 } else if s >= k.P_BASIC { 0 } else { - 20 }
+    if g.confused() || g.prop(k.FUMBLING) || g.timeout(k.GLIB) > 0 { ch -= 20 }
+    if g.inv[i].cursed { ch -= 50 }
+    if g.rn2(100) < ch { g.pline("You put the saddle on ${g.mon_nam(m)}."); let o = if g.inv[i].quan > 1 { g.take_some(i, 1) } else { g.take_inv(i) }; o.worn = k.W_SADDLE; g.lvl.mons[m].inv.push(move o) } else { g.pline("${g.Mon_nam(m)} resists!") }
+}
+pub fn can_saddle(n: i64) -> bool { let s = mt(n).sym; (s == k.S_QUADRUPED || s == k.S_UNICORN || s == k.S_ANGEL || s == k.S_CENTAUR || s == k.S_DRAGON || s == k.S_JABBERWOCK) && mt(n).siz >= k.MZ_MEDIUM && (!humanoid(n) || s == k.S_CENTAUR) && !f1(n, k.M1_AMORPHOUS) && !f1(n, k.M1_UNSOLID) && !is_whirly(n) }
+fn Game.use_figurine(mut g: Game, i: u64) fails { Stop } {
+    let Some((a, b, c)) = g.getdir("Set the figurine down in what direction?")? else { return }
+    let (x, y) = (g.u.x + a, g.u.y + b)
+    g.did_move = true
+    if !isok(x, y) || is_rock(g.typ(x, y)) && !phaser(g.inv[i].mnum) { g.pline("You cannot place a figurine in solid rock!"); return }
+    if g.boulder_at(x, y) { g.pline("You can't fit the figurine on the boulder."); return }
+    g.pline("You ${if a != 0 || b != 0 { "set the figurine beside you" } else if c < 0 { "toss the figurine into the air" } else { "set the figurine on the ground" }} and it transforms.")
+    let o = if g.inv[i].quan > 1 { g.take_some(i, 1) } else { g.take_inv(i) }
+    let _ = g.figurine_wakes(o, x, y)
+}
+/// A figurine becomes the creature it depicts. Returns its id.
+pub fn Game.figurine_wakes(mut g: Game, o: Obj, x: i64, y: i64) -> i64 {
+    let id = if o.mnum >= 0 && g.vit[o.mnum.to_u64()].gone & k.G_GENOD != 0 { 0 } else { g.makemon(o.mnum, x, y, MM_NOMSG | MM_NOINV) }
+    let Some(m) = g.mon_i(id) else { g.pline("${if g.blind() { "You have a feeling of loss." } else { "The figurine writhes and then shatters into pieces!" }}"); return 0 }
+    let r = g.rn2(10)
+    let kind: i64 = if r > 2 { if o.blessed { 0 } else if !o.cursed { 1 } else { 2 } } else { r }
+    if kind == 0 { g.tame(m) } else if kind == 1 { g.lvl.mons[m].peaceful = true } else { g.lvl.mons[m].peaceful = false; g.bad("You get a bad feeling about this.") }
+    if o.name.len() > 0 { g.lvl.mons[m].name = o.name.clone() }
+    id
+}
+/// The spot a reaching weapon is aimed at.
+pub fn Game.use_pole(mut g: Game, i: u64) fails { Stop } {
+    if g.u.swallowed { g.pline("There's not enough room here to use that."); return }
+    if !g.wield_tool(i, 0)? { return }
+    let Some(w) = g.worn_i(k.W_WEP) else { return }
+    let sk = g.skill(weapon_skill(g.inv[w]))
+    let far: i64 = if sk <= k.P_BASIC { 4 } else if sk == k.P_SKILLED { 5 } else { 8 }
+    // Aim at the only thing in reach without asking.
+    let seen: Vec<Pos> = []
+    for m in 0..g.lvl.mons.len() { let d = g.udist(g.lvl.mons[m].x, g.lvl.mons[m].y); if g.lvl.mons[m].hp > 0 && g.sees_mon(m) && !g.lvl.mons[m].peaceful && d >= 4 && d <= far && g.couldsee(g.lvl.mons[m].x, g.lvl.mons[m].y) { seen.push(Pos { x: g.lvl.mons[m].x, y: g.lvl.mons[m].y }) } }
+    let p = Pos {}
+    if seen.len() == 1 { p = seen[0] } else { let Some(q) = g.getpos("Where do you want to hit?")? else { return }; p = q }
+    let d = g.udist(p.x, p.y)
+    if d > far { g.pline("Too far!"); return }
+    if d < 4 { g.pline("Too close!"); return }
+    if !g.couldsee(p.x, p.y) { g.pline("You can't reach that spot from here."); return }
+    g.did_move = true
+    g.wipe_engr(g.u.x, g.u.y, 2)
+    if g.mon_at(p.x, p.y) is .Some(m) {
+        if g.lvl.mons[m].peaceful && g.lvl.mons[m].tame == 0 && g.sees_mon(m) { if !g.yes("Really attack ${g.mon_nam(m)}?")? { g.did_move = false; return } }
+        g.wakeup(m, true)
+        let die = g.rnd(20)
+        let tohit = g.to_hit(m) + g.hitval(g.inv[w], g.lvl.mons[m].num, p.x, p.y)
+        if tohit >= die { let _ = g.strike(m, .Some(w), die, true)?; } else { g.pline("You miss ${g.mon_nam(m)}.") }
+        return
+    }
+    if g.find_floor(p.x, p.y, k.STATUE) is .Some(_) { if g.trap_kind(p.x, p.y) == k.STATUE_TRAP && g.wake_statue(p.x, p.y) { return }; g.pline("Thump! Your blow bounces harmlessly off the statue."); g.wake_near(p.x, p.y, 25, false); return }
+    g.unmark(p.x, p.y)
+    if g.boulder_at(p.x, p.y) { g.pline("Thump! Your blow bounces harmlessly off the boulder."); g.wake_near(p.x, p.y, 25, false) } else { g.pline("You miss; there is no one there to hit.") }
+}
+fn Game.use_whip(mut g: Game, i: u64) fails { Stop } {
+    if !g.wield_tool(i, 0)? { return }
+    let Some(w) = g.worn_i(k.W_WEP) else { return }
+    let Some((a, b, c)) = g.getdir("Crack the whip in what direction?")? else { return }
+    g.did_move = true
+    let dex = g.acurr(k.A_DEX)
+    let skill = clamp((if g.is_role(k.PM_ARCHEOLOGIST) { 1 } else { 0 }) + (if dex < 6 { - 1 } else if dex >= 14 { dex - 14 } else { 0 }) - (if g.prop(k.FUMBLING) { 1 } else { 0 }), 0, 3)
+    if g.u.swallowed { g.pline("There is not enough room to flick your bullwhip."); return }
+    if g.u.underwater { g.pline("There is too much resistance to flick your bullwhip."); return }
+    if c < 0 { g.pline("You flick a bug off of the ceiling."); return }
+    if c > 0 || a == 0 && b == 0 {
+        if g.levitating() || g.flying() || g.u.steed != 0 { if g.top_obj(g.u.x, g.u.y) is .Some(j) { if skill > 0 { g.pline("You wrap your bullwhip around ${g.aname(g.lvl.objs[j])} on the floor."); if g.rnl(6) != 0 || !g.pick_up(j, 1, false)? { g.pline("The bullwhip slips free.") }; return } } }
+        let n = max(g.rnd(2) + g.str_dam() + g.inv[w].spe, 1)
+        g.bad("You hit your foot with your bullwhip.")
+        g.hit_physical(n, "!killed ${if g.u.female { "herself with her" } else { "himself with his" }} bullwhip")?
+        return
+    }
+    let (x, y) = (g.u.x + a, g.u.y + b)
+    if (g.prop(k.FUMBLING) || g.timeout(k.GLIB) > 0) && g.one(5) { g.bad("The bullwhip slips out of your hand."); let o = g.take_inv(w); o.worn = 0; g.update_worn(); g.land(move o, g.u.x, g.u.y)?; return }
+    if !isok(x, y) { g.pline("You miss."); return }
+    let at_ = g.mon_at(x, y)
+    if g.u.trap > 0 && g.u.traptype == k.TT_PIT {
+        let around: str = if at_ is .Some(m) { if big(g.lvl.mons[m].num) { g.mon_nam(m) } else { "" } } else if g.boulder_at(x, y) { "a boulder" } else if is_furniture(g.typ(x, y)) { "something" } else { "" }
+        if around.len() > 0 { g.pline("You wrap your bullwhip around $around."); if skill > 0 && g.rn2(skill + 2) != 0 { g.good("You yank yourself out of the pit!"); g.u.trap = 0; if g.near_spot(x, y, g.form()) is .Some(p) { g.place_hero(p.x, p.y) }; g.vision_stale = true } else { g.pline("The bullwhip slips free.") }; return }
+    }
+    let Some(m) = at_ else { g.pline("Snap!"); return }
+    if g.lvl.mons[m].wep_i() is .Some(q) {
+        if skill > 0 && g.sees_mon(m) {
+            let o = g.lvl.mons[m].inv[q].clone()
+            let got = !g.prop(k.FUMBLING) && g.rn2(skill + (if o.bimanual() { 5 } else { 3 })) > 1
+            g.pline("You wrap your bullwhip around ${s_suffix(g.mon_nam(m))} ${g.xname(o)}.")
+            if got && !o.cursed {
+                let z = take_at(mut g.lvl.mons[m].inv, q)
+                z.worn = 0
+                g.lvl.mons[m].wielded = 0
+                let r = g.rn2(skill + 1)
+                if r >= 2 { g.good("You snatch ${s_suffix(g.mon_nam(m))} ${g.xname(z)}!"); if z.otyp == k.CORPSE && touch_petrifies(z.mnum) && !g.wears(k.W_ARMG) && !g.resists(k.STONE_RES) { g.petrify("snatching a petrifying corpse")? }; g.hand_over(move z, "You drop it!") }
+                else { g.pline("You yank ${s_suffix(g.mon_nam(m))} ${g.xname(z)} to the floor!"); let (zx, zy) = if r == 1 { (g.u.x, g.u.y) } else { (x, y) }; g.place(move z, zx, zy) }
+            } else { g.pline("The bullwhip slips free.") }
+            g.wakeup(m, true)
+            return
+        }
+    }
+    g.attack(m)?
+}
+fn Game.use_grapple(mut g: Game, i: u64) fails { Stop } {
+    if g.u.swallowed { g.pline("There's not enough room here to use that."); return }
+    if !g.wield_tool(i, 0)? { return }
+    let sk = g.skill(k.P_FLAIL)
+    let far: i64 = if sk <= k.P_BASIC { 4 } else if sk == k.P_SKILLED { 5 } else { 8 }
+    let Some(p) = g.getpos("Where do you want to hit?")? else { return }
+    if g.udist(p.x, p.y) > far { g.pline("Too far!"); return }
+    if !g.cansee(p.x, p.y) { g.pline("You cannot see that spot."); return }
+    g.did_move = true
+    let r = if sk >= k.P_SKILLED && g.rn2(5) != 0 { if g.mon_at(p.x, p.y) is .Some(_) { 3 } else if g.top_obj(p.x, p.y) is .Some(_) { 2 } else { 4 } } else { g.rn1(4, 1) }
+    if r == 2 { if g.top_obj(p.x, p.y) is .Some(j) { if g.lvl.objs[j].otyp != k.BOULDER { g.pline("You snag an object from the floor!"); if g.pick_up(j, 0, false)? { return }; g.pline("But you can't drag it back."); return } } }
+    if r == 3 || r == 1 { if g.mon_at(p.x, p.y) is .Some(m) {
+        g.wakeup(m, true)
+        if mt(g.lvl.mons[m].num).siz <= k.MZ_SMALL || strong(g.form()) && !big(g.lvl.mons[m].num) { if g.near_spot(g.u.x, g.u.y, g.lvl.mons[m].num) is .Some(q) { g.pline("You pull in ${g.mon_nam(m)}!"); g.lvl.mons[m].hidden = false; g.put_mon(m, q.x, q.y); return } }
+        else if r == 3 || g.one(2) { let die = g.rnd(20); if g.to_hit(m) >= die { let _ = g.strike(m, g.worn_i(k.W_WEP), die, true)?; } else { g.pline("You miss ${g.mon_nam(m)}.") }; return }
+    } }
+    if r == 4 && (is_rock(g.typ(p.x, p.y)) || is_furniture(g.typ(p.x, p.y)) || g.boulder_at(p.x, p.y)) && g.lvl.sokoban == false {
+        g.pline("You are yanked toward the ${if g.boulder_at(p.x, p.y) { "boulder" } else { "wall" }}!")
+        let (a, b) = (sgn(p.x - g.u.x), sgn(p.y - g.u.y))
+        let f = g.fly(g.u.x, g.u.y, a, b, distmin(p.x, p.y, g.u.x, g.u.y) - 1, true)
+        if f.hit is .None && (f.x != g.u.x || f.y != g.u.y) { g.u.trap = 0; g.walk_to(f.x, f.y)? }
+        return
+    }
+    g.pline(["The hook slips free.", "The hook misses.", "The hook clatters to the floor."][g.rn2(3).to_u64()])
+}
+
+// ---- odds and ends ----------------------------------------------------------------------
+
+fn Game.use_tinning(mut g: Game, i: u64) fails { Stop } {
+    if g.inv[i].spe <= 0 { g.pline("You seem to be out of tins."); return }
+    let l: Vec<Choice> = []
+    if g.can_reach() { for j in g.objs_at(g.u.x, g.u.y) { if g.lvl.objs[j].otyp == k.CORPSE { l.push(g.obj_choice(g.lvl.objs[j])) } } }
+    for o in g.inv { if o.otyp == k.CORPSE { l.push(g.obj_choice(o)) } }
+    if l.len() == 0 { g.pline("You don't have anything to tin."); return }
+    let Some(id) = g.pick_one("Tin what?", move l)? else { return }
+    let c = g.peek_obj(id)
+    if c.eaten > 0 { g.pline("You cannot tin something which is partly eaten."); return }
+    if touch_petrifies(c.mnum) && !g.resists(k.STONE_RES) && !g.wears(k.W_ARMG) { g.bad("Tinning ${an(mname(c.mnum))} corpse without wearing gloves is a fatal mistake..."); g.petrify("trying to tin ${an(mname(c.mnum))} corpse without gloves")?; return }
+    if is_rider(c.mnum) { g.did_move = true; if g.floor_by_id(id) is .Some(j) { if g.revive_floor(j) > 0 { g.verb("Yes... But War does not preserve its enemies...") } }; return }
+    if mt(c.mnum).nut == 0 { g.pline("That's too insubstantial to tin."); return }
+    g.did_move = true
+    g.spend(i)
+    let t = g.mksobj(k.TIN, false, false)
+    t.mnum = c.mnum
+    t.spe = 0
+    t.use_n = 1
+    t.known = true
+    t.cursed = g.inv[i].cursed
+    t.blessed = g.inv[i].blessed
+    if c.unpaid { g.verb("You tin it, you bought it!") }
+    if g.inv_by_id(id) is .Some(q) { if c.unpaid { g.bill_used(q, 1) }; g.useup(q) } else if g.floor_by_id(id) is .Some(q) { g.floor_loss(c, 1, g.u.x, g.u.y); if g.lvl.objs[q].quan > 1 { g.lvl.objs[q].quan -= 1 } else { let _ = g.lift(q) } }
+    g.hand_over(move t, "You make, but cannot pick up, a tin.")
+}
+fn Game.set_trap(mut g: Game, i: u64) fails { Stop } {
+    let t = g.typ(g.u.x, g.u.y)
+    let no: str = if g.stunned() { "while stunned" } else if g.u.swallowed { "while engulfed" } else if g.u.underwater { "underwater" } else if g.levitating() { "while levitating" } else if g.is_liquid(g.u.x, g.u.y) { "in liquid" } else if t == k.STAIRS || t == k.LADDER { "on the stairs" } else if is_furniture(t) || g.trap_at(g.u.x, g.u.y) is .Some(_) || t == k.AIR || t == k.CLOUD { "here" } else { "" }
+    if no.len() > 0 { g.pline("You can't set a trap $no!"); return }
+    let dex = g.acurr(k.A_DEX)
+    let n: i64 = if dex > 17 { 2 } else if dex > 12 { 3 } else if dex > 7 { 4 } else { 5 }
+    if g.blind() { n *= 2 }
+    let s = g.acurr(k.A_STR)
+    let bear = g.inv[i].otyp == k.BEARTRAP
+    if bear && s < 18 { n += if s > 12 { 1 } else if s > 7 { 2 } else { 4 } }
+    if g.u.steed != 0 { if g.skill(k.P_RIDING) < k.P_BASIC { g.pline("You can't reach the floor."); return }; n += 1 }
+    if g.inv[i].cursed || g.prop(k.FUMBLING) || g.confused() {
+        let odds = if g.prop(k.FUMBLING) || g.confused() { 2 + g.rnl(10) } else { 10 }
+        if !bear && !g.yes("Setting a land mine here is dangerous. Really set it?")? { return }
+        if g.rnl(10) > odds { g.did_move = true; g.bad("You set it off!"); let _ = g.take_some(i, 1); g.maketrap(g.u.x, g.u.y, if bear { k.BEAR_TRAP } else { k.LANDMINE }); g.enter_trap(true)?; return }
+    }
+    g.did_move = true
+    g.pline("You begin setting ${g.yname(g.inv[i])}.")
+    g.task = .Some(Task { kind: J_TRAP, oid: g.inv[i].id, left: n, total: n, x: g.u.x, y: g.u.y, verb: "setting the trap" })
+}
+pub fn Game.trap_turn(mut g: Game) fails { Stop } {
+    let Some(t0) = g.task else { return }
+    let t = t0.clone()
+    g.task = .None
+    let Some(i) = g.inv_by_id(t.oid) else { return }
+    if t.x != g.u.x || t.y != g.u.y { return }
+    t.left -= 1
+    if t.left > 0 { g.task = .Some(move t); return }
+    let o = if g.inv[i].quan > 1 { g.take_some(i, 1) } else { g.take_inv(i) }
+    let kd = if o.otyp == k.BEARTRAP { k.BEAR_TRAP } else { k.LANDMINE }
+    g.maketrap(t.x, t.y, kd)
+    if g.trap_at(t.x, t.y) is .Some(q) { g.lvl.traps[q].byu = true; g.lvl.traps[q].seen = true }
+    g.good("You finish arming ${the(trap_name(kd))}.")
+    if o.cursed && (kd == k.BEAR_TRAP || g.rnl(10) > 5) || g.rnl(10) > 8 { g.enter_trap(true)? }
+    if o.unpaid { g.bill_lost(o) }
+}
+fn Game.flip_coin(mut g: Game, i: u64) fails { Stop } {
+    g.did_move = true
+    g.pline("You flip a gold piece.")
+    if g.u.underwater || g.timeout(k.GLIB) > 0 || g.prop(k.FUMBLING) || g.acurr(k.A_DEX) < 10 && g.rn2(g.acurr(k.A_DEX)) == 0 { g.pline(if g.u.underwater { "It tumbles away." } else { "It slips between your fingers." }); let o = g.take_some(i, 1); g.land(move o, g.u.x, g.u.y)?; return }
+    if g.hallu() { g.pline(if g.rn2(100) != 0 { "Wow, a double header!" } else { "The coin miraculously lands on its edge!" }) } else { g.pline("It comes up ${if g.one(2) { "tails" } else { "heads" }}.") }
+}
+fn Game.flip_pages(mut g: Game, i: u64) {
+    g.did_move = true
+    let o = g.inv[i].clone()
+    if o.otyp == k.SPE_BOOK_OF_THE_DEAD { g.pline("You turn the pages of the Book of the Dead..."); g.hear("the pages make an unpleasant rustling sound."); return }
+    if g.blind() { g.pline("The pages feel ${if o.otyp == k.SPE_BLANK_PAPER { "smooth" } else { "rough" }}."); return }
+    if o.otyp == k.SPE_BLANK_PAPER { g.pline("This spellbook has nothing written in it."); g.learn(o.otyp); return }
+    if o.otyp == k.SPE_NOVEL { g.pline("This looks like it might be interesting to read."); return }
+    let f = ["fresh", "slightly faded", "very faded", "extremely faded", "barely visible"][min(o.use_n, 4).to_u64()]
+    let lev = ot(o.otyp).oc2
+    g.pline("The${if ot(o.otyp).magic { " magical" } else { "" }} ink in this ${if lev > 4 { "difficult" } else if lev > 2 { "challenging" } else { "simple" }} spellbook is $f.")
+}
+fn Game.break_wand(mut g: Game, i: u64) fails { Stop } {
+    let o = g.inv[i].clone()
+    let frail = g.odesc(o.otyp) == "balsa" || g.odesc(o.otyp) == "glass"
+    if !g.free_hand() { g.pline("Your hands are occupied!"); return }
+    if g.acurr(k.A_STR) < (if frail { 5 } else { 10 }) { g.pline("You don't have the strength to break ${g.yname(o)}!"); return }
+    if !g.yes("Are you really sure you want to break ${g.yname(o)}?")? { return }
+    g.did_move = true
+    g.alert("Raising ${g.yname(o)} high above your head, you ${if frail { "snap" } else { "break" }} it in two!")
+    if o.unpaid { g.bill_used(i, 1) }
+    let w = g.take_inv(i)
+    let t = w.otyp
+    if w.spe < 0 || w.spe == 0 && g.rn2(121) != 0 { g.pline("But nothing else happens..."); return }
+    let ch = max(w.spe, 1)
+    let d = ch * 4
+    let (x, y) = (g.u.x, g.u.y)
+    let why: str = "an exploding wand"
+    match t {
+        k.WAN_WISHING | k.WAN_NOTHING | k.WAN_LOCKING | k.WAN_PROBING | k.WAN_ENLIGHTENMENT | k.WAN_SECRET_DOOR_DETECTION | k.WAN_STASIS => { g.pline("But nothing else happens..."); return }
+        k.WAN_OPENING => { if g.u.stuck != 0 { g.free_from_grip(); g.learn(t) } else { g.pline("But nothing else happens...") }; return }
+        k.WAN_DEATH | k.WAN_LIGHTNING => { g.learn(t); g.explode(x, y, if t == k.WAN_DEATH { 4 } else { 5 }, d * 4, why, true)?; return }
+        k.WAN_FIRE => { g.learn(t); g.explode(x, y, 1, d * 2, why, true)?; return }
+        k.WAN_COLD => { g.learn(t); g.explode(x, y, 2, d * 2, why, true)?; return }
+        k.WAN_MAGIC_MISSILE => { g.learn(t); g.explode(x, y, 0, d, why, true)?; return }
+        k.WAN_STRIKING => { g.alert("A wall of force smashes down around you!"); d = g.d(1 + ch, 6) }
+        _ => (),
+    }
+    let n = g.rnd(d)
+    g.explode(x, y, 0, n, why, true)?
+    let objs = t == k.WAN_CANCELLATION || t == k.WAN_POLYMORPH || t == k.WAN_TELEPORTATION || t == k.WAN_UNDEAD_TURNING || t == k.WAN_STRIKING
+    for r in 0..9i64 {
+        let (a, b) = (x + dx(r), y + dy(r))
+        if !isok(a, b) { continue }
+        if t == k.WAN_DIGGING { if !is_rock(g.typ(a, b)) && g.typ(a, b) != k.STAIRS && g.typ(a, b) != k.LADDER && g.typ(a, b) != k.THRONE && g.typ(a, b) != k.ALTAR { let deep = g.rn2(ch) >= 3; g.dig_hole(a, b, !deep, true)?; if g.lvl.id != g.u.at { return } }; continue }
+        if t == k.WAN_CREATE_MONSTER { let _ = g.makemon(- 1, x, y, 0); continue }
+        if r < 8 { if g.mon_at(a, b) is .Some(m) { let _ = g.zap_mon(m, t, false)?; } }
+        if objs { let _ = g.zap_objs(a, b, t)?; }
+        if r == 8 { let _ = g.zap_self(t, false, false)?; }
+    }
+    if t == k.WAN_LIGHT { g.light_room(true, false) }
+}
+pub fn Game.free_from_grip(mut g: Game) { if g.u.stuck == 0 { return }; if g.mon_i(g.u.stuck) is .Some(m) { if g.u.swallowed { g.good("You get regurgitated!"); g.expel(m) } else { g.good("You are released from ${s_suffix(g.mon_nam(m))} grasp!") } }; g.u.stuck = 0; g.u.swallowed = false; g.vision_stale = true }
+/// Writes a scroll or a spellbook with a magic marker.
+fn Game.write_scroll(mut g: Game, i: u64) fails { Stop } {
+    if g.no_hands() { g.pline("You have no hands!"); return }
+    if g.timeout(k.GLIB) > 0 { g.did_move = true; g.bad("${cap(g.tname(g.inv[i]))} slips from your fingers."); let o = g.take_inv(i); g.land(move o, g.u.x, g.u.y)?; return }
+    let l: Vec<u8> = []
+    for o in g.inv { if o.otyp == k.SCR_BLANK_PAPER || o.otyp == k.SPE_BLANK_PAPER { l.push(o.let_) } }
+    if l.len() == 0 { g.pline("You don't have anything to write on. (To write on the floor, use engrave.)"); return }
+    let Some(p) = g.choose("Write on what?", move l, false, false)? else { return }
+    let j = p.i.to_u64()
+    let ppr = g.inv[j].clone()
+    if ppr.otyp != k.SCR_BLANK_PAPER && ppr.otyp != k.SPE_BLANK_PAPER { g.pline("That ${if ppr.cls == k.SCROLL_CLASS { "scroll" } else { "book" }} is not blank!"); g.exercise(k.A_WIS, false); return }
+    let book = ppr.cls == k.SPBOOK_CLASS
+    let s = g.getlin("What type of ${if book { "spellbook" } else { "scroll" }} do you want to write?")?
+    let q: str = s.trim().clone()
+    for pre in ["scroll of ", "spellbook of ", "the "] { if q.starts_with(pre) { q = q[pre.len()..].clone() } }
+    if q.len() == 0 { g.pline("Never mind."); return }
+    let want: i64 = 0
+    let by_desc = false
+    let cls = if book { k.SPBOOK_CLASS } else { k.SCROLL_CLASS }
+    for t in 1..k.NUM_OBJECTS { if ot(t).cls == cls { if same_words(q, oname(t)) { want = t; by_desc = false; break }; if same_words(q, g.odesc(t)) || g.info[t.to_u64()].called.len() > 0 && same_words(q, g.info[t.to_u64()].called) { want = t; by_desc = true } } }
+    if want == 0 { g.pline("There is no such ${if book { "book" } else { "scroll" }}!"); return }
+    if want == k.SCR_BLANK_PAPER || want == k.SPE_BLANK_PAPER { g.pline("You can't write that! It's obscene!"); return }
+    if want == k.SPE_BOOK_OF_THE_DEAD { g.pline("No mere dungeon adventurer could write that."); return }
+    if by_desc && !g.knows(want) { g.pline("You don't know that ${if book { "book" } else { "scroll" }} well enough to write it by its looks."); return }
+    g.u.conduct[C_READ] += 1
+    g.did_move = true
+    let base: i64 = if book { 10 * ot(want).oc2 } else { match want { k.SCR_LIGHT | k.SCR_GOLD_DETECTION | k.SCR_FOOD_DETECTION | k.SCR_MAGIC_MAPPING | k.SCR_AMNESIA | k.SCR_FIRE | k.SCR_EARTH => 8, k.SCR_DESTROY_ARMOR | k.SCR_CREATE_MONSTER | k.SCR_PUNISHMENT => 10, k.SCR_CONFUSE_MONSTER => 12, k.SCR_IDENTIFY => 14, k.SCR_ENCHANT_ARMOR | k.SCR_REMOVE_CURSE | k.SCR_ENCHANT_WEAPON | k.SCR_CHARGING => 16, k.SCR_SCARE_MONSTER | k.SCR_STINKING_CLOUD | k.SCR_TAMING | k.SCR_TELEPORTATION => 20, k.SCR_GENOCIDE => 30, _ => 16 } }
+    g.usage(i, false)
+    if g.inv[i].spe < base / 2 { g.pline("Your marker is too dry to write that!"); return }
+    let cost = g.rn1(max(base / 2, 1), base / 2)
+    g.exercise(k.A_WIS, true)
+    if g.inv[i].spe < cost { g.inv[i].spe = 0; g.bad("Your marker dries out!"); if book { g.pline("The spellbook is left unfinished and your writing fades.") } else { g.pline("The scroll is now useless and disappears!"); g.useup(j) }; return }
+    g.inv[i].spe -= cost
+    let bc = ppr.bcsign()
+    if !g.knows(want) && !(by_desc) && g.rnl(if g.is_role(k.PM_WIZARD) { 5 } else { 15 }) != 0 {
+        g.pline("You ${if by_desc { "fail" } else { "don't know how" }} to write that!")
+        g.pline(if book { "You write in your best handwriting: \"My Diary\", but it quickly fades." } else { "You write \"${g.u.name} was here!\" and the scroll disappears." })
+        if !book { g.useup(j) }
+        return
+    }
+    let n = g.mksobj(want, false, false)
+    n.quan = 1
+    n.blessed = bc > 0
+    n.cursed = bc < 0
+    n.dknown = true
+    n.bknown = ppr.bknown && g.inv[i].bknown
+    g.useup(j)
+    g.hand_over(move n, "Oops! It slips out of your hands!")
+}

@@ -1,0 +1,359 @@
+/// Drawing every screen into the grid. 2026-12-28; see LICENSE.
+namespace face
+
+/// The character and color of a glyph.
+pub fn look_of(g: nh.Game, w: u32) -> (u32, u32) {
+    let i = nh.gidx(w)
+    match nh.gkind(w) {
+        nh.G_MON | nh.G_PET | nh.G_PEACE | nh.G_SENSED | nh.G_TAIL => { let t = nh.mt(i); if nh.gkind(w) == nh.G_TAIL { (126, HUES[3]) } else { (data.MCLASSES[t.sym.to_u64()].ch.to_u32(), HUES[(t.color & 15).to_u64()]) } }
+        nh.G_HERO => (64, HUES[15]),
+        nh.G_OBJ => { let c = if i.to_u64() < g.info.len() { g.info[i.to_u64()].color } else { nh.ot(i).color }; (if i == k.BOULDER { 48 } else { data.OCLASSES[nh.ot(i).cls.to_u64()].ch.to_u32() }, HUES[(c & 15).to_u64()]) }
+        nh.G_CORPSE => (37, HUES[(nh.mt(i).color & 15).to_u64()]),
+        nh.G_STATUE => (data.MCLASSES[nh.mt(i).sym.to_u64()].ch.to_u32(), 0x8F8A8C),
+        nh.G_WARN => (48 + i.to_u32(), if i <= 1 { WARN } else if i <= 3 { DANGER } else { RED }),
+        nh.G_UNSEEN => (73, RED),
+        nh.G_ALTAR => { let m = i & k.AM_MASK; (95, if m == k.AM_LAWFUL { HUES[15] } else if m == k.AM_NEUTRAL { HUES[7] } else if m == k.AM_CHAOTIC { HUES[4] } else { RED }) }
+        nh.G_SYM => sym_look(g, i),
+        _ => (32, TEXT),
+    }
+}
+fn sym_look(g: nh.Game, i: i64) -> (u32, u32) {
+    let s = data.SYMS[i.to_u64()]
+    let lines = g.opts.unicode
+    let stone: u32 = 0x8A5557
+    if i >= k.S_vwall && i <= k.S_trwall {
+        let v: Vec<u32> = [0x2502, 0x2500, 0x250C, 0x2510, 0x2514, 0x2518, 0x253C, 0x2534, 0x252C, 0x2524, 0x251C]
+        return (if lines { v[(i - k.S_vwall).to_u64()] } else { s.ch.to_u32() }, stone)
+    }
+    match i {
+        k.S_ndoor => (if lines { 0xB7 } else { 46 }, HUES[3]),
+        k.S_vodoor | k.S_hodoor | k.S_vcdoor | k.S_hcdoor => (s.ch.to_u32(), HUES[9]),
+        k.S_room | k.S_darkroom => (if lines { 0xB7 } else { 46 }, 0x6E6064),
+        k.S_corr => (if lines { 0x2592 } else { 35 }, 0x4E4146), k.S_litcorr => (if lines { 0x2592 } else { 35 }, 0x6E6064),
+        k.S_upstair | k.S_dnstair | k.S_upladder | k.S_dnladder => (s.ch.to_u32(), HUES[15] | BOLD),
+        k.S_brupstair | k.S_brdnstair | k.S_brupladder | k.S_brdnladder => (s.ch.to_u32(), HUES[11] | BOLD),
+        _ => (if s.ch <= 32 { 32 } else { s.ch.to_u32() }, HUES[(s.color & 15).to_u64()]),
+    }
+}
+
+/// Draws the whole screen for the current size.
+pub fn App.draw(mut a: App) {
+    let g = std.mem.replace(mut a.grid, Grid {})
+    g.reset(a.w, a.h)
+    match a.page {
+        .Title => a.draw_title(mut g),
+        .Create => a.draw_create(mut g),
+        .Play => a.draw_play(mut g),
+        .Dead => a.draw_dead(mut g),
+    }
+    for i in 0..a.panels.len() {
+        let kd = a.panels[i].kind
+        if kd == P_TITLE || kd == P_CREATE || kd == P_DEAD { continue }
+        // Only the panel on top takes keys, but one below may still show around it.
+        if i + 1 == a.panels.len() { if a.page == .Play || kd != P_SAVES && kd != P_SCORES { dim_all(mut g) }; g.hits = []; if kd == P_ASK { let q: Vec<Hit> = []; g.hits = move q; a.draw_ask(mut g) } else if kd == P_READ || kd == P_LOG { a.draw_reader(mut g) } else if kd == P_EDIT { a.draw_edit(mut g) } else { a.draw_list(mut g) } }
+    }
+    a.grid = move g
+}
+fn dim_all(mut g: Grid) { for i in 0..g.cells.len() { let c = g.cells[i]; g.cells[i] = Cell { ch: c.ch, fg: mix(c.fg & 0xFFFFFF, BASE, 45), bg: mix(c.bg, BASE, 45) } } }
+
+// ---- the title --------------------------------------------------------------------------
+
+const LOGO: [str; 7] = [
+    "####  #      ###   ###  ####  #   #  ###   ###  #   #",
+    "#   # #     #   # #   # #   # #   # #   # #   # #  # ",
+    "#   # #     #   # #   # #   # #   # #   # #     # #  ",
+    "####  #     #   # #   # #   # ##### ##### #     ##   ",
+    "#   # #     #   # #   # #   # #   # #   # #     # #  ",
+    "#   # #     #   # #   # #   # #   # #   # #   # #  # ",
+    "####  #####  ###   ###  ####  #   # #   #  ###  #   #",
+]
+/// How far the blood has run below each column of the name.
+const DRIP: [i64; 53] = [0, 2, 0, 1, 0, 0, 3, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, 0, 0, 1, 4, 0, 0, 0, 1, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 2, 0, 0, 0, 1, 0, 0, 0, 2, 1, 0, 0, 3, 0, 0, 0, 1]
+fn logo(mut g: Grid, y: i64) -> i64 {
+    if g.w >= 57 && g.h >= 24 { logo_part(mut g, (g.w - 53) / 2, y, 0, 53); return y + 12 }
+    if g.w >= 33 && g.h >= 36 { logo_part(mut g, (g.w - 29) / 2, y, 0, 29); logo_part(mut g, (g.w - 29) / 2 + 3, y + 9, 30, 53); return y + 21 }
+    g.center(0, g.w, y, "B L O O D H A C K", RED | BOLD)
+    y + 2
+}
+fn logo_part(mut g: Grid, x0: i64, y: i64, from: u64, to: u64) {
+    for c in from..to {
+        if LOGO[6].byte(c) == 35 { for d in 0..DRIP[c] { g.set(x0 + (c - from).to_i64(), y + 7 + d, if d + 1 == DRIP[c] { 46 } else { 58 }, mix(0x8C1F22, BASE, (100 - d * 18).to_u32()), BASE) } }
+        for r in 0..7u64 { if LOGO[r].byte(c) == 35 { g.set(x0 + (c - from).to_i64(), y + r.to_i64(), 35, mix(0xF0706A, 0x8C1F22, 100 - r.to_u32() * 13) | BOLD, BASE) } }
+    }
+}
+fn App.draw_title(mut a: App, mut g: Grid) {
+    let v = a.rows_at(0)
+    let y = logo(mut g, max((a.h - (if a.w < 57 && a.h >= 36 { 23 } else { 14 }) - v.len().to_i64() * (if a.touch { 2 } else { 1 })) / 2, 1))
+    g.center(0, a.w, y - 1, "NetHack's dungeon, written in Blood", QUIET)
+    let w = min(76, a.w - 4)
+    a.draw_rows(0, mut g, v, (a.w - w) / 2, y + 1, w, max(a.h - y - 3, 3), false)
+    if a.note.len() > 0 { g.center(0, a.w, a.h - 1, a.note, WARN) } else { g.center(0, a.w, a.h - 1, if a.touch { "Tap to choose" } else { "Arrow keys and Enter, or click" }, FAINT) }
+}
+fn App.draw_create(mut a: App, mut g: Grid) {
+    let v = a.rows_at(0)
+    let w = min(72, a.w - 2)
+    let x = (a.w - w) / 2
+    let more: i64 = if a.touch && a.h >= 32 { 9 } else { 0 }
+    let bh = min(22 + more, a.h)
+    let y = max((a.h - bh) / 2, 0)
+    g.frame(x, y, w, bh, "Who are you?", RAISED)
+    a.draw_rows(0, mut g, v, x + 2, y + 2, w - 4, 9 + more, false)
+    y += more
+    let s = a.prefs.setup
+    let t = wrap(role_blurb(s.role), w - 6)
+    for i in 0..t.len() { if i < 4 { let _ = g.text(x + 3, y + 13 + i.to_i64(), t[i], QUIET); } }
+    if s.role >= 0 && w > 60 { let r = data.ROLES[s.role.to_u64()]; let names: Vec<str> = ["St", "In", "Wi", "Dx", "Co", "Ch"]; let q: str = "At least"; for i in 0..6u64 { q.push("  ${names[i]} ${r.base[i]}") }; let _ = g.text(x + 3, y + 18, q, FAINT); }
+    let _ = g.put(x + 3, y + bh - more - 2, if a.touch { "Tap a line to change it." } else { "Left and right change a line. Esc goes back." }, FAINT, 0, w - 6)
+}
+fn App.draw_dead(mut a: App, mut g: Grid) {
+    let q = a.s.now
+    let e = q.over ?? nh.Ending {}
+    let v = a.rows_at(0)
+    let w = min(66, a.w - 2)
+    let x = (a.w - w) / 2
+    let y = max((a.h - 22) / 2, 0)
+    if e.won {
+        g.center(0, a.w, y, "*   .  *     .    *  .     *", HUES[11])
+        g.center(0, a.w, y + 1, "You ascend to the status of Demigod${if q.u.female { "dess" } else { "" }}!", HUES[11] | BOLD)
+    } else {
+        let stone: Vec<str> = ["   ----------   ", "  /          \\  ", " /    REST    \\ ", " |     IN     | ", " |   PEACE    | ", " |            | ", "*|   *  *  *  |*"]
+        if a.h >= 27 { for i in 0..stone.len() { g.center(0, a.w, y + i.to_i64(), stone[i], 0xA09498) }; y += 7 }
+    }
+    let t: Vec<str> = []
+    for l in wrap("${q.u.name} the ${q.rank()}, ${q.race().adj} ${q.role_name()}", w - 4) { t.push(l.clone()) }
+    for l in wrap(nh.cap(if e.how == nh.QUIT { "gave up" } else { e.text.clone() }), w - 4) { t.push(l.clone()) }
+    y += if e.won { 3 } else { 1 }
+    for i in 0..t.len() { g.center(x, w, y, t[i], if i == 0 { TEXT | BOLD } else { DANGER }); y += 1 }
+    g.center(x, w, y + 1, "${e.score} points   level ${q.u.level}   ${nh.depth_word(e.depth)}   turn ${e.turn}", WARN)
+    a.draw_rows(0, mut g, v, x + max((w - 40) / 2, 0), y + 3, min(40, w), max(a.h - y - 4, 3), false)
+}
+
+// ---- lists ------------------------------------------------------------------------------
+
+/// Draws rows with the marker, scrolling so that the marked one shows.
+fn App.draw_rows(mut a: App, n: u64, mut g: Grid, v: Vec<Row>, x: i64, y: i64, w: i64, h0: i64, letters: bool) {
+    let len = v.len().to_i64()
+    // Room for fingers, where there is any.
+    let step: i64 = if a.touch && len * 2 <= h0 + 1 { 2 } else { 1 }
+    let h = if step == 2 { len } else { h0 }
+    let sel = clamp(a.panels[n].sel, 0, max(len - 1, 0))
+    if len > 0 && v[sel.to_u64()].head { let i = sel; while i < len - 1 && v[i.to_u64()].head { i += 1 }; if !v[i.to_u64()].head { sel = i } }
+    a.panels[n].sel = sel
+    let top = a.panels[n].top
+    if sel < top { top = sel }
+    if sel >= top + h { top = sel - h + 1 }
+    if top > 0 && top == sel && v[(sel - 1).to_u64()].head { top -= 1 }
+    top = clamp(top, 0, max(len - h, 0))
+    a.panels[n].top = top
+    for r in 0..min(h, len - top) {
+        let i = top + r
+        let q = v[i.to_u64()]
+        let yy = y + r * step
+        if q.head { let _ = g.put(x + 1, yy, q.text, RED, 0, w - 2); continue }
+        let on = i == sel
+        if on { g.fill(x, yy, w, 1, SELECTED); g.set(x, yy, 0x258C, RED, SELECTED) }
+        g.hit(x, yy, w, step, .Row(i))
+        let at = x + 2
+        if letters {
+            if q.key != 0 && q.key < 128 && q.key > 32 { g.set(at, yy, q.key, if on { TEXT } else { RED }, if on { SELECTED } else { cell_bg(g, at, yy) }) }
+            at += 2
+        }
+        if q.icon != 0 { g.set(at, yy, q.icon, q.tint & 0xFFFFFF, if on { SELECTED } else { cell_bg(g, at, yy) }); at += 2 }
+        let room = x + w - at - 1
+        let nw = width(q.note)
+        let tw = width(q.text)
+        let ink = if q.dim { FAINT } else if on { TEXT | BOLD } else if q.on { HUES[11] } else { TEXT }
+        let e = g.put(at, yy, q.text, ink, 0, room)
+        if nw > 0 { if tw + nw + 2 <= room { let _ = g.put(x + w - 1 - nw, yy, q.note, if on { TEXT } else { QUIET }, 0, nw); } else if room - tw > 6 { let _ = g.put(e + 2, yy, q.note, if on { TEXT } else { QUIET }, 0, x + w - 1 - e - 2); } }
+    }
+    if len > h { let bar = max(h * h / len, 1); let from = top * (h - bar) / max(len - h, 1); for r in 0..h { g.set(x + w - 1, y + r, if r >= from && r < from + bar { 0x2588 } else { 0x2502 }, if r >= from && r < from + bar { DEEP } else { LINE }, cell_bg(g, x + w - 1, y + r)) } }
+}
+fn cell_bg(g: Grid, x: i64, y: i64) -> u32 { if x >= 0 && y >= 0 && x < g.w && y < g.h { g.cells[(y * g.w + x).to_u64()].bg } else { BASE } }
+fn App.draw_list(mut a: App, mut g: Grid) {
+    let n = a.panels.len() - 1
+    let kd = a.panels[n].kind
+    let v = a.rows()
+    let title: str = match kd {
+        P_PALETTE => "Commands", P_BAG => "Inventory", P_OPTIONS => "Options", P_SAVES => "Saved games", P_SCORES => "High scores", P_CONFIRM => a.panels[n].text.clone(),
+        P_ITEM => if a.s.now.inv_let(a.panels[n].id.to_u8()) is .Some(i) { nh.cap(a.s.now.doname(a.s.now.inv[i])) } else { "" },
+        P_SQUARE => nh.cap(a.s.now.describe(a.panels[n].x, a.panels[n].y)),
+        _ => "",
+    }
+    let hint: str = match kd { P_BAG => "${a.s.now.inv.len()} things, weight ${a.s.now.carried()} of ${a.s.now.weight_cap()}. Choose one to use it.", P_OPTIONS => "Enter changes a line. Esc keeps it all.", P_SCORES => "", P_PALETTE => "Enter runs it. Esc closes.", _ => "" }
+    let need: i64 = max(30, width(hint) + 8)
+    for r in v { need = max(need, width(r.text) + (if r.note.len() > 0 { width(r.note) + 3 } else { 0 }) + 10) }
+    let w = min(max(need, width(title) + 8), min(a.w, if kd == P_PALETTE || kd == P_SCORES || kd == P_OPTIONS { 96 } else { 78 }))
+    if kd == P_PALETTE { w = min(a.w, 86) }
+    let extra: i64 = if kd == P_PALETTE { 2 } else { 0 }
+    let tall: i64 = if a.touch && v.len().to_i64() * 2 + 4 + extra <= a.h { 2 } else { 1 }
+    let h = min(v.len().to_i64() * tall + 4 + extra, a.h)
+    if kd == P_PALETTE { h = min(a.h, 30) }
+    let x = (a.w - w) / 2
+    let y = max((a.h - h) / 2, 0)
+    g.frame(x, y, w, h, title, OVERLAY)
+    if kd == P_PALETTE {
+        let f = a.panels[n].filter
+        let e = g.put(x + 3, y + 1, if f.len() > 0 { f.clone() } else { "type to search" }, if f.len() > 0 { TEXT | BOLD } else { FAINT }, 0, w - 6)
+        g.cx = if f.len() > 0 { e } else { x + 3 }
+        g.cy = y + 1
+        for i in x + 1..x + w - 1 { g.set(i, y + 2, 0x2500, LINE, OVERLAY) }
+        a.draw_palette(mut g, v, x + 1, y + 3, w - 2, h - 5)
+    } else { a.draw_rows(n, mut g, v, x + 1, y + 1, w - 2, h - 3, kd != P_OPTIONS && kd != P_SCORES) }
+    let _ = g.put(x + 2, y + h - 1, if hint.len() > 0 { " $hint " } else { "" }, FAINT, OVERLAY, w - 4)
+    a.close_button(mut g, x, y, w)
+}
+fn App.close_button(a: App, mut g: Grid, x: i64, y: i64, w: i64) { let _ = g.put(x + w - 6, y, " x ", RED | BOLD, OVERLAY, 3); g.hit(x + w - 7, y, 5, 1, .Back); let _ = a.w }
+/// The command list shows each command's key at the left.
+fn App.draw_palette(mut a: App, mut g: Grid, v: Vec<Row>, x: i64, y: i64, w: i64, h: i64) {
+    let n = a.panels.len() - 1
+    let r: Vec<Row> = []
+    for q in v { if q.head { r.push(Row { head: true, text: q.text.clone() }) } else { r.push(Row { id: q.id, text: "${if a.touch { "" } else { nh.pad(nh.key_word(q.tint.to_u8()), 8) }}${nh.pad(q.text, if w < 60 { 14 } else { 22 })}${if q.text.len() >= 14 { " " } else { "" }}${q.note.trim()}" }) } }
+    a.draw_rows(n, mut g, r, x, y, w, h, false)
+}
+
+// ---- reading and typing -----------------------------------------------------------------
+
+fn App.draw_reader(mut a: App, mut g: Grid) {
+    let n = a.panels.len() - 1
+    let log = a.panels[n].kind == P_LOG
+    let w = min(a.w, 84)
+    let lines: Vec<(str, u32)> = []
+    if log {
+        let m = a.s.now.msgs
+        let from = if m.len() > 300 { m.len() - 300 } else { 0 }
+        let last: i64 = - 1
+        for i in from..m.len() { let q = m[i]; let t: str = nh.pad(if q.turn != last { "${q.turn}" } else { "" }, 7); last = q.turn; let z = wrap("${q.text}${if q.count > 1 { " (x${q.count})" } else { "" }}", w - 13); for j in 0..z.len() { lines.push(("${if j == 0 { t.clone() } else { "       " }}${z[j]}", tone_ink(q.tone))) } }
+    } else { for l in wrap(a.panels[n].text, w - 6) { if l.starts_with("# ") { let r: view str = l[2..]; lines.push((r.to_owned(), RED | BOLD)) } else { lines.push((l.clone(), TEXT)) } } }
+    let title: str = if log { "Messages" } else { a.panels[n].title.clone() }
+    a.draw_text(mut g, title, lines, w)
+}
+fn App.draw_text(mut a: App, mut g: Grid, title: str, lines: Vec<(str, u32)>, w0: i64) {
+    let n = a.panels.len() - 1
+    let need = width(title) + 10
+    for (t, _) in lines { need = max(need, width(t) + 6) }
+    let w = min(w0, max(need, 34))
+    let len = lines.len().to_i64()
+    let h = min(len + 4, a.h)
+    let room = h - 4
+    let top = clamp(a.panels[n].top, 0, max(len - room, 0))
+    a.panels[n].top = top
+    a.panels[n].n = room
+    a.panels[n].id = len
+    let x = (a.w - w) / 2
+    let y = max((a.h - h) / 2, 0)
+    g.frame(x, y, w, h, title, OVERLAY)
+    for i in 0..min(room, len - top) { let (t, c) = lines[(top + i).to_u64()].clone(); let _ = g.put(x + 3, y + 2 + i, t, c, 0, w - 6); }
+    if len > room { let _ = g.put(x + 2, y + h - 1, " ${top + 1}-${min(top + room, len)} of $len, space for more ", FAINT, OVERLAY, w - 4); let bar = max(room * room / len, 1); let from = top * (room - bar) / max(len - room, 1); for r in 0..room { g.set(x + w - 1, y + 2 + r, if r >= from && r < from + bar { 0x2588 } else { 0x2502 }, if r >= from && r < from + bar { RED } else { LINE }, OVERLAY) } }
+    a.close_button(mut g, x, y, w)
+}
+fn App.draw_edit(mut a: App, mut g: Grid) {
+    let n = a.panels.len() - 1
+    let (t, s) = (a.panels[n].title.clone(), a.panels[n].text.clone())
+    a.draw_input(mut g, t, s)
+}
+fn App.draw_input(mut a: App, mut g: Grid, title: str, s: str) {
+    let w = min(a.w, 66)
+    let t = wrap(title, w - 6)
+    let h = 5 + t.len().to_i64()
+    let x = (a.w - w) / 2
+    // High up, so that a phone's keyboard does not cover it.
+    let y = max(a.h / 5, 0)
+    g.frame(x, y, w, h, "", OVERLAY)
+    for i in 0..t.len() { let _ = g.put(x + 3, y + 1 + i.to_i64(), t[i], TEXT | BOLD, 0, w - 6); }
+    let yy = y + 2 + t.len().to_i64()
+    g.fill(x + 2, yy, w - 4, 1, RAISED)
+    let shown: str = if width(s) > w - 8 { let r: view str = s[s.len() - (w - 8).to_u64()..]; r.to_owned() } else { s.clone() }
+    let e = g.put(x + 3, yy, shown, HUES[11], RAISED, w - 6)
+    g.set(e, yy, 0x258F, RED, RAISED)
+    g.cx = e
+    g.cy = yy
+    let e2 = g.put(x + 3, y + h - 1, " [Enter] ", RED, OVERLAY, 9)
+    g.hit(x + 3, y + h - 1, 9, 1, .Key(K_ENTER))
+    let _ = g.put(e2 + 1, y + h - 1, " [Esc] ", RED, OVERLAY, 7)
+    g.hit(e2 + 1, y + h - 1, 7, 1, .Back)
+}
+
+// ---- questions --------------------------------------------------------------------------
+
+fn word_for(c: u8) -> str { match c { 121 => "Yes", 110 => "No", 97 => "All", 113 => "Stop", 108 => "Left", 114 => "Right", _ => "" } }
+fn App.draw_ask(mut a: App, mut g: Grid) {
+    let Some(q0) = a.s.ask else { return }
+    let q = q0.clone()
+    let n = a.panels.len() - 1
+    match q {
+        .Page { title, text } => { let l: Vec<(str, u32)> = []; for t in wrap(text, min(a.w, 84) - 6) { if t.starts_with("# ") { let r: view str = t[2..]; l.push((r.to_owned(), RED | BOLD)) } else { l.push((t.clone(), TEXT)) } }; a.draw_text(mut g, title, l, min(a.w, 84)); let w = g.w; let _ = w; g.hits.push(Hit { x: 0, y: g.h - 1, w: g.w, h: 1, act: .Key(K_ENTER) }) }
+        .Text { prompt, .. } => { let t = a.panels[n].text.clone(); a.draw_input(mut g, prompt, t) }
+        .Yn { prompt, choices, def } => {
+            let w = min(a.w, 62)
+            let t = wrap(prompt, w - 6)
+            let h = 5 + t.len().to_i64()
+            let x = (a.w - w) / 2
+            let y = max((a.h - h) / 3, 0)
+            g.frame(x, y, w, h, "", OVERLAY)
+            for i in 0..t.len() { g.center(x + 2, w - 4, y + 1 + i.to_i64(), t[i], TEXT | BOLD) }
+            let line: Vec<(str, u8)> = []
+            let total: i64 = 0
+            for i in 0..choices.len() { let c = choices.byte(i); let one: str = ""; one.push_byte(c); let s: str = if word_for(c).len() > 0 { " ${word_for(c)} " } else { " $one " }; total += width(s) + 2; line.push((s, c)) }
+            let at = x + max((w - total) / 2, 1)
+            let yy = y + 2 + t.len().to_i64()
+            for (s, c) in line {
+                let on = c == def
+                let e = g.put(at, yy, s, if on { TEXT | BOLD } else { RED | BOLD }, if on { DEEP } else { RAISED }, 20)
+                g.set(at + 1, yy, if s.len() > 3 { s.byte(1).to_u32() } else { c.to_u32() }, (if on { TEXT } else { RED }) | BOLD | UNDER, if on { DEEP } else { RAISED })
+                g.hit(at, yy - 1, e - at, 3, .Key(c.to_u32()))
+                at = e + 2
+            }
+        }
+        .Dir { prompt, .. } => {
+            // Keep the map in view: a small compass in the corner.
+            a.draw_play_again(mut g)
+            let w: i64 = max(width(prompt) + 6, 21)
+            w = min(w, a.w)
+            let x = a.w - w - (if a.w > w + 2 { 1 } else { 0 })
+            let y = max(a.h - 11, 0)
+            g.frame(x, y, w, 9, "", OVERLAY)
+            let _ = g.put(x + 2, y + 1, prompt, TEXT | BOLD, 0, w - 4)
+            let c0 = x + w / 2 - 5
+            let names: Vec<(i64, i64, str, u32)> = [(0, 0, "y", 121), (4, 0, "k", 107), (8, 0, "u", 117), (0, 2, "h", 104), (4, 2, ".", 46), (8, 2, "l", 108), (0, 4, "b", 98), (4, 4, "j", 106), (8, 4, "n", 110)]
+            let arrows: Vec<u32> = [0x2196, 0x2191, 0x2197, 0x2190, 46, 0x2192, 0x2199, 0x2193, 0x2198]
+            for (i, j, s, c) in names { let _ = g.put(c0 + i, y + 3 + j, " $s ", RED | BOLD, RAISED, 3); if a.touch { g.set(c0 + i + 1, y + 3 + j, arrows[((j / 2) * 3 + i / 4).to_u64()], RED | BOLD, RAISED) }; g.hit(c0 + i - 1, y + 2 + j, 4, 2, .Key(c)) }
+            let _ = g.put(x + 2, y + 5, "<", RED | BOLD, 0, 1)
+            g.hit(x + 1, y + 4, 3, 2, .Key(60))
+            let _ = g.put(x + w - 3, y + 5, ">", RED | BOLD, 0, 1)
+            g.hit(x + w - 4, y + 4, 3, 2, .Key(62))
+            a.close_button(mut g, x, y, w)
+        }
+        .Where { prompt } => {
+            a.draw_play_again(mut g)
+            let (cx, cy) = (a.cursor.x - a.vx + a.mx, a.cursor.y - a.vy + a.my)
+            if cx >= 0 && cx < a.w && cy >= 0 && cy < a.h { let i = (cy * g.w + cx).to_u64(); g.cells[i].bg = DEEP; g.cx = cx; g.cy = cy }
+            g.fill(0, 0, a.w, 2, OVERLAY)
+            let _ = g.put(1, 0, prompt, TEXT | BOLD, OVERLAY, a.w - 2)
+            let _ = g.put(1, 1, nh.cap(a.s.now.describe(a.cursor.x, a.cursor.y)), WARN, OVERLAY, a.w - 2)
+            let hint = "Enter picks it. m creatures, o things, d doors, < stairs, Esc"
+            if width(hint) + width(prompt) + 4 < a.w { let _ = g.put(a.w - width(hint) - 1, 0, hint, FAINT, OVERLAY, 80); }
+        }
+        .Item { prompt, count, .. } => a.draw_choice(mut g, prompt, if count { "Letter or Enter. A number first takes that many. * shows all." } else { "Letter or Enter. * shows all." }),
+        .Menu { title, multi, .. } => a.draw_choice(mut g, title, if multi { "Space marks, comma marks all, Enter is done." } else { "" }),
+    }
+}
+fn App.draw_choice(mut a: App, mut g: Grid, title: str, hint: str) {
+    let n = a.panels.len() - 1
+    let v = a.rows()
+    let need: i64 = width(hint) + 6
+    for r in v { need = max(need, width(r.text) + width(r.note) + 12) }
+    let w = min(max(need, width(title) + 10), min(a.w, 80))
+    let multi = if a.s.ask is .Some(q) { q is .Menu { multi: true, .. } } else { false }
+    let tall: i64 = if a.touch && v.len().to_i64() * 2 + 4 <= a.h { 2 } else { 1 }
+    let h = min(v.len().to_i64() * tall + 4, a.h)
+    let x = (a.w - w) / 2
+    let y = max((a.h - h) / 2, 0)
+    g.frame(x, y, w, h, title, OVERLAY)
+    a.draw_rows(n, mut g, v, x + 1, y + 1, w - 2, h - 3, true)
+    if a.panels[n].n > 0 { let _ = g.put(x + w - 18, y, " count ${a.panels[n].n} ", WARN, OVERLAY, 12); }
+    let _ = g.put(x + 2, y + h - 1, " $hint ", FAINT, OVERLAY, w - 14)
+    if multi { let _ = g.put(x + w - 10, y + h - 1, " [Done] ", RED | BOLD, OVERLAY, 8); g.hit(x + w - 10, y + h - 2, 9, 2, .Key(K_ENTER)) }
+    a.close_button(mut g, x, y, w)
+}
+/// The play screen undimmed, under a small question.
+fn App.draw_play_again(mut a: App, mut g: Grid) { g.reset(a.w, a.h); a.draw_play(mut g); let q: Vec<Hit> = []; for h in g.hits { if h.act is .Map { q.push(h) } }; g.hits = move q }

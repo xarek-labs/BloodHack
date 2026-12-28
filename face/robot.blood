@@ -1,0 +1,98 @@
+/// Plays the whole program without a screen, for tests and for hunting faults.
+/// 2026-12-28; see LICENSE.
+namespace face
+
+/// What the screen shows, as lines of text.
+pub fn App.show(a: App) -> str {
+    let s: str = ""
+    for j in 0..a.grid.h { let l: str = ""; for i in 0..a.grid.w { l.push_scalar(a.grid.cells[(j * a.grid.w + i).to_u64()].ch) }; s.push(l.trim_end()); s.push("\n") }
+    s
+}
+
+/// Types a script. `~` leads a named key: n Enter, e Escape, t Tab, u d l r arrows, b Backspace.
+pub fn App.script(mut a: App, s: str) {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        if c == 126 && i < s.len() { let k2 = s.byte(i); i += 1; a.key(match k2 { 110 => K_ENTER, 101 => K_ESC, 116 => K_TAB, 117 => K_UP, 100 => K_DOWN, 108 => K_LEFT, 114 => K_RIGHT, 98 => K_BACK, _ => 126 }, 0) } else { a.key(c.to_u32(), 0) }
+        a.draw()
+    }
+}
+struct Dice { s: u64 = 1 }
+fn Dice.below(mut d: Dice, n: u64) -> u64 { d.s = d.s ^ (d.s << 13u64); d.s = d.s ^ (d.s >> 7u64); d.s = d.s ^ (d.s << 17u64); (d.s >> 11u64) % n }
+
+/// Plays with random keys, clicks and sizes; gives a line that starts with BAD when something is
+/// wrong with the screen or a saved game.
+pub fn ui_game(seed: u64, steps: i64, chatty: bool) -> str {
+    let d = Dice { s: seed * 2654435761 + 88172645463325252 }
+    let a = App { seed: seed * 7919 + 13, moon: (seed % 8).to_i64(), today: "2026-12-28", native: seed % 2 == 0 }
+    let kept: Vec<File> = []
+    let log: str = ""
+    a.start()
+    let sizes: Vec<(i64, i64)> = [(80, 24), (120, 40), (44, 50), (160, 50), (20, 10), (100, 30), (60, 22), (250, 100)]
+    let (w0, h0) = sizes[d.below(8)]
+    a.w = w0
+    a.h = h0
+    a.draw()
+    let (games, saves, deaths) = (0i64, 0i64, 0i64)
+    let play = "hjklyubnHJKLYUBN.s,idewWTPRqrztfaocCEFGMNQOSVXZ;:/\\<>+_^&*#?1234567890x[]{}|=~'\"$@`-"
+    for step in 0..steps {
+        let was = a.page
+        if d.below(400) == 0 { let (w, h) = sizes[d.below(8)]; a.w = w; a.h = h; a.touch = d.below(2) == 0 }
+        let r = d.below(100)
+        if a.page == .Title && a.panels.len() <= 1 { a.key(if d.below(3) == 0 { K_DOWN } else { K_ENTER }, 0) }
+        else if a.page == .Create && r < 60 { a.key([K_DOWN, K_DOWN, K_RIGHT, K_ENTER][d.below(4)], 0) }
+        else if r < 6 { a.click(d.below(a.w.to_u64()).to_i64(), d.below(a.h.to_u64()).to_i64(), d.below(4) == 0) }
+        else if r < 8 { a.point(d.below(a.w.to_u64()).to_i64(), d.below(a.h.to_u64()).to_i64()) }
+        else if r < 9 { a.wheel(d.below(7).to_i64() - 3) }
+        else if r < 11 { a.swipe(d.below(3).to_i64() - 1, d.below(3).to_i64() - 1) }
+        else if r < 25 { a.key(K_ESC, 0) }
+        else if r < 35 { a.key(K_ENTER, 0) }
+        else if r < 42 { a.key(K_TAB, 0) }
+        else if r < 50 { a.key(K_LEFT + d.below(8).to_u32(), if d.below(6) == 0 { M_SHIFT } else { 0 }) }
+        else if r < 53 { a.key(K_PAD + d.below(10).to_u32(), 0) }
+        else if r < 56 { a.key(97 + d.below(26).to_u32(), M_CTRL) }
+        else if r < 59 { a.key(97 + d.below(26).to_u32(), M_ALT) }
+        else if r < 64 { a.key(97 + d.below(26).to_u32(), 0) }
+        else if r < 65 { a.key(K_BACK, 0) }
+        else if r < 66 { a.key(32, 0) }
+        else { a.key(play.byte(d.below(play.len())).to_u32(), 0) }
+        a.draw()
+        if chatty { log.push("-- $step\n${a.show()}\n") }
+        if a.page == .Play && was != .Play { games += 1 }
+        if a.page == .Dead && was != .Dead { deaths += 1 }
+        if a.grid.cells.len() != (a.w * a.h).to_u64() { return "BAD $seed: the grid has the wrong size at $step" }
+        for h in a.grid.hits { if h.w <= 0 || h.h <= 0 { return "BAD $seed: an empty place to click at $step" } }
+        while a.effects.len() > 0 {
+            let e = a.effects.remove(0) ?? Effect.Quit
+            match e {
+                .Store { key, bytes } => {
+                    if key.starts_with("save-") {
+                        saves += 1
+                        let g: Option<nh.Game> = try save_game(bytes)
+                        let Some(q) = g else { return "BAD $seed: a saved game does not load at $step" }
+                        // Saved again, it must come out the same to the last byte.
+                        let r: Option<Slot> = try save_head(bytes)
+                        if save_bytes(q, r ?? Slot {}) != bytes { return "BAD $seed: a saved game does not survive loading at $step" }
+                        let t = q.sound()
+                        if t.len() > 0 { return "BAD $seed: a loaded game is not sound at $step: $t" }
+                    }
+                    let i: u64 = 0
+                    while i < kept.len() { if kept[i].key == key { let _ = kept.swap_remove(i) ?? File {}; } else { i += 1 } }
+                    kept.push(File { key: key.clone(), bytes: move bytes })
+                }
+                .Quit => {
+                    // Start the program again from what it kept.
+                    let b = App { seed: seed + step.to_u64(), today: "2026-12-28", w: a.w, h: a.h, native: a.native }
+                    for f in kept { b.give(f.key, f.bytes) }
+                    b.start()
+                    a = move b
+                    a.draw()
+                }
+                _ => (),
+            }
+        }
+    }
+    "${log}ok $seed games $games saves $saves deaths $deaths turn ${a.s.now.moves}"
+}

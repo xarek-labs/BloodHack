@@ -1,0 +1,426 @@
+/// Moving between levels and teleporting. After NetHack's do.c, dog.c and teleport.c; a
+/// modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+/// How something arrives on a level.
+pub const GO_RANDOM: i64 = 0
+/// Came down: arrives on the up stairs.
+pub const GO_DOWN: i64 = 1
+/// Came up: arrives on the down stairs.
+pub const GO_UP: i64 = 2
+pub const GO_PORTAL: i64 = 3
+pub const GO_FALL: i64 = 4
+
+/// Puts the hero on a square, with whatever that involves for sight and steeds.
+pub fn Game.place_hero(mut g: Game, x: i64, y: i64) {
+    g.u.x0 = g.u.x
+    g.u.y0 = g.u.y
+    g.u.x = x
+    g.u.y = y
+    g.u.trap = 0
+    g.u.hidden = false
+    if g.u.steed != 0 { if g.mon_i(g.u.steed) is .Some(i) { g.lvl.mons[i].x = x; g.lvl.mons[i].y = y } }
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { g.lvl.mons[i].x = x; g.lvl.mons[i].y = y } }
+    else if g.u.stuck != 0 { if g.mon_i(g.u.stuck) is .Some(i) { if !next2(x, y, g.lvl.mons[i].x, g.lvl.mons[i].y) { g.u.stuck = 0 } } else { g.u.stuck = 0 } }
+    g.u.underwater = g.u.underwater && g.is_pool(x, y)
+    g.vision_stale = true
+}
+/// A free square anywhere on the level where the hero could stand.
+pub fn Game.random_spot(mut g: Game) -> Option<Pos> {
+    for _ in 0..2000 { let (x, y) = (g.rn1(COLNO - 3, 2), g.rn2(ROWNO)); if g.tele_ok(x, y) { return .Some(Pos { x, y }) } }
+    for x in 1..COLNO { for y in 0..ROWNO { if g.tele_ok(x, y) { return .Some(Pos { x, y }) } } }
+    .None
+}
+fn Game.tele_ok(g: Game, x: i64, y: i64) -> bool {
+    if !g.goodpos(x, y, g.form()) || g.is_liquid(x, y) && !g.airborne() || g.trap_at(x, y) is .Some(_) { return false }
+    same_part(g.lvl.up_dest, g.u.x, g.u.y, x, y) && same_part(g.lvl.down_dest, g.u.x, g.u.y, x, y)
+}
+/// Some levels have a walled-off part that teleports neither enter nor leave.
+fn same_part(z: Zone, x0: i64, y0: i64, x: i64, y: i64) -> bool { z.nlx <= 0 || (x0 >= z.nlx && x0 <= z.nhx && y0 >= z.nly && y0 <= z.nhy) == (x >= z.nlx && x <= z.nhx && y >= z.nly && y <= z.nhy) }
+fn in_zone(z: Zone, x: i64, y: i64) -> bool {
+    if !z.set { return true }
+    x >= z.lx && x <= z.hx && y >= z.ly && y <= z.hy && !(z.nlx > 0 && x >= z.nlx && x <= z.nhx && y >= z.nly && y <= z.nhy)
+}
+/// Arrives somewhere in the part of the level meant for it.
+fn Game.arrive_random(mut g: Game, up: bool) {
+    let z = if up { g.lvl.up_dest } else { g.lvl.down_dest }
+    if z.set {
+        for _ in 0..1000 { let (x, y) = (g.rn1(max(z.hx - z.lx + 1, 1), z.lx), g.rn1(max(z.hy - z.ly + 1, 1), z.ly)); if in_zone(z, x, y) && g.goodpos(x, y, g.form()) && !g.is_liquid(x, y) { g.place_hero(x, y); return } }
+        for x in z.lx..z.hx + 1 { for y in z.ly..z.hy + 1 { if in_zone(z, x, y) && isok(x, y) && g.goodpos(x, y, g.form()) && !g.is_liquid(x, y) { g.place_hero(x, y); return } } }
+    }
+    for pass in 0..2i64 { for _ in 0..3000 { let (x, y) = (g.rn1(COLNO - 3, 2), g.rn2(ROWNO)); if g.goodpos(x, y, g.form()) && !g.is_liquid(x, y) && (pass == 1 || g.trap_at(x, y) is .None) { g.place_hero(x, y); return } } }
+    for x in 1..COLNO { for y in 0..ROWNO { if g.goodpos(x, y, g.form()) { g.place_hero(x, y); return } } }
+}
+
+// ---- between levels ---------------------------------------------------------------------
+
+/// Sends a monster to another level.
+pub fn Game.migrate(mut g: Game, i: u64, to: LevId, how: i64) {
+    let m = std.mem.replace(mut g.lvl.mons[i], Mon { hp: - 9999 })
+    if g.u.stuck == m.id { g.u.stuck = 0; g.u.swallowed = false }
+    if g.u.steed == m.id { g.u.steed = 0 }
+    m.trapped = false
+    m.leashed = false
+    m.lastmove = g.moves
+    g.migrants.push(Migrant { to, how, when: g.moves, mon: .Some(move m) })
+    g.vision_stale = true
+}
+/// Everyone bound for this level turns up.
+pub fn Game.arrivals(mut g: Game) {
+    let keep: Vec<Migrant> = []
+    let all = std.mem.replace(mut g.migrants, [])
+    while all.len() > 0 {
+        let m = take_migrant(mut all)
+        if !(m.to == g.lvl.id) { keep.push(move m); continue }
+        let how = m.how
+        let at = g.arrival_spot(how, m.at)
+        if m.obj is .Some(o) { let c = o.clone(); g.drop_at(move c, at.x, at.y) }
+        if m.mon is .Some(q) {
+            let c = q.clone()
+            let spot = g.near_spot(at.x, at.y, c.num) ?? at
+            c.x = spot.x
+            c.y = spot.y
+            for j in 0..c.tail.len() { c.tail[j] = spot }
+            if g.mon_at(spot.x, spot.y) is .Some(_) || spot.x == g.u.x && spot.y == g.u.y { keep.push(Migrant { to: m.to, how, when: m.when, mon: .Some(move c) }); continue }
+            g.lvl.mons.push(move c)
+        }
+    }
+    g.migrants = move keep
+}
+fn take_migrant(mut v: Vec<Migrant>) -> Migrant { v.pop() ?? Migrant {} }
+fn Game.arrival_spot(mut g: Game, how: i64, at: Pos) -> Pos {
+    if at.x > 0 { return at }
+    if how == GO_DOWN { if g.stair_dir(true) is .Some(s) { return Pos { x: s.x, y: s.y } } }
+    if how == GO_UP { if g.stair_dir(false) is .Some(s) { return Pos { x: s.x, y: s.y } } }
+    if how == GO_PORTAL { for t in g.lvl.traps { if t.kind == k.MAGIC_PORTAL { return Pos { x: t.x, y: t.y } } } }
+    for _ in 0..2000 { let (x, y) = (g.rn1(COLNO - 3, 2), g.rn2(ROWNO)); if g.goodpos(x, y, - 1) && !g.is_liquid(x, y) { return Pos { x, y } } }
+    Pos { x: g.u.x, y: g.u.y }
+}
+/// Pets beside the hero, and whatever hunts them closely, come along.
+fn Game.take_followers(mut g: Game) -> Vec<Mon> {
+    let r: Vec<Mon> = []
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp <= 0 { continue }
+        let id = g.lvl.mons[i].id
+        let steed = id == g.u.steed
+        let near = next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y)
+        let m = g.lvl.mons[i].num
+        let hunts = f2(m, k.M2_STALK) && !g.lvl.mons[i].flee && !(g.lvl.mons[i].peaceful && !g.lvl.mons[i].minion) && !(g.lvl.mons[i].shk is .Some(_)) || g.lvl.mons[i].shk is .Some(s) && s.following || m == k.PM_WIZARD_OF_YENDOR && g.u.amulet
+        let comes = steed || near && g.lvl.mons[i].can_move() && (g.lvl.mons[i].tame > 0 || hunts)
+        if !comes { continue }
+        if !steed {
+            if g.lvl.mons[i].eating > 0 && g.lvl.mons[i].tame > 0 { if g.sees_mon(i) { g.pline("${cap(g.y_mon(i))} is still eating.") }; continue }
+            if g.lvl.mons[i].trapped { if g.sees_mon(i) && g.lvl.mons[i].tame > 0 { g.pline("${cap(g.y_mon(i))} is still trapped.") }; continue }
+            if g.lvl.mons[i].tame > 0 && g.carries_amulet(g.lvl.mons[i]) { if g.sees_mon(i) { g.pline("${cap(g.y_mon(i))} seems very disoriented for a moment.") }; continue }
+        }
+        let c = std.mem.replace(mut g.lvl.mons[i], Mon { hp: - 9999 })
+        c.trapped = false
+        c.lastmove = g.moves
+        r.push(move c)
+    }
+    // A leash only reaches so far.
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 && g.lvl.mons[i].leashed { g.lvl.mons[i].leashed = false; g.pline("The leash snaps loose.") } }
+    r
+}
+fn Game.carries_amulet(g: Game, m: Mon) -> bool { let _ = g; for o in m.inv { if o.otyp == k.AMULET_OF_YENDOR { return true } }; false }
+fn Game.place_followers(mut g: Game, move v: Vec<Mon>) {
+    while v.len() > 0 {
+        let c = v.pop() ?? Mon {}
+        if c.id == g.u.steed { c.x = g.u.x; c.y = g.u.y; g.lvl.mons.push(move c); continue }
+        if g.near_spot(g.u.x, g.u.y, c.num) is .Some(p) {
+            c.x = p.x
+            c.y = p.y
+            for j in 0..c.tail.len() { c.tail[j] = p }
+            g.lvl.mons.push(move c)
+        }
+    }
+}
+/// Time passes for a level the hero was away from.
+fn Game.catch_up(mut g: Game) {
+    let n = g.moves - g.lvl.left_at
+    if n <= 0 { return }
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp <= 0 { continue }
+        if g.lvl.mons[i].frozen > 0 { g.lvl.mons[i].frozen = max(g.lvl.mons[i].frozen - n, 1) }
+        if g.lvl.mons[i].blinded > 0 { g.lvl.mons[i].blinded = max(g.lvl.mons[i].blinded - n, 1) }
+        if g.lvl.mons[i].fleetim > 0 { g.lvl.mons[i].fleetim = max(g.lvl.mons[i].fleetim - n, 1) }
+        if g.lvl.mons[i].eating > 0 { g.lvl.mons[i].eating = max(g.lvl.mons[i].eating - n, 0) }
+        if g.lvl.mons[i].trapped && g.rn2(n + 1) > 20 { g.lvl.mons[i].trapped = false }
+        if g.lvl.mons[i].conf && g.rn2(n + 1) > 25 { g.lvl.mons[i].conf = false }
+        if g.lvl.mons[i].stun && g.rn2(n + 1) > 5 { g.lvl.mons[i].stun = false }
+        g.lvl.mons[i].spec_used = max(g.lvl.mons[i].spec_used - n, 0)
+        if g.lvl.mons[i].tame > 0 {
+            let w = (n + 75) / 150
+            if g.lvl.mons[i].tame > w { g.lvl.mons[i].tame -= w } else if g.lvl.mons[i].tame > g.rn2(w) { g.lvl.mons[i].tame = 0; g.lvl.mons[i].edog = .None } else { g.lvl.mons[i].tame = 0; g.lvl.mons[i].edog = .None; g.lvl.mons[i].peaceful = false }
+            if g.lvl.mons[i].edog is .Some(e) { if g.moves > e.hungrytime + 500 && (f1(g.lvl.mons[i].num, k.M1_CARNIVORE) || f1(g.lvl.mons[i].num, k.M1_HERBIVORE)) { g.lvl.mons[i].tame = 0; g.lvl.mons[i].peaceful = false; g.lvl.mons[i].edog = .None } }
+        }
+        if n > 40 { g.lvl.mons[i].hp = min(g.lvl.mons[i].hp + (if f1(g.lvl.mons[i].num, k.M1_REGEN) { n } else { n / 20 }), g.lvl.mons[i].hpmax) }
+    }
+    let c: u64 = 0
+    while c < g.lvl.clouds.len() { if g.lvl.clouds[c].ttl >= 0 && g.lvl.clouds[c].ttl <= n { let _ = take_cloud(mut g.lvl.clouds, c) } else { g.lvl.clouds[c].ttl -= n; c += 1 } }
+}
+fn take_cloud(mut v: Vec<Cloud>, i: u64) -> Cloud { let r = Cloud {}; let n = v.len(); let keep: Vec<Cloud> = []; for j in 0..n { let c = std.mem.replace(mut v[j], Cloud {}); if j == i { r = move c } else { keep.push(move c) } }; v = move keep; r }
+
+/// Drops the dead from the level's list.
+pub fn Game.purge(mut g: Game) {
+    let any = false
+    for m in g.lvl.mons { if m.hp <= - 9999 { any = true } }
+    if !any { return }
+    let keep: Vec<Mon> = []
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > - 9999 { keep.push(std.mem.replace(mut g.lvl.mons[i], Mon {})) } }
+    g.lvl.mons = move keep
+}
+/// The hero goes to another level.
+pub fn Game.goto_level(mut g: Game, to0: LevId, how0: i64) fails { Stop } {
+    let to = to0
+    let how = how0
+    let from = g.lvl.id
+    let new_dgn = from.dnum != to.dnum
+    if to.dlev <= 0 && to.dnum == DN_DOOM || to.dnum == DN_DOOM && to.dlev < 1 { g.escape()?; return }
+    if new_dgn && to.dnum == DN_PLANES { if !g.u.amulet { return }; to = g.level_of("earth") }
+    to.dlev = min(to.dlev, g.dgn[to.dnum.to_u64()].levels)
+    let up = g.depth_of(to) < g.depth_of(from)
+    // The Amulet makes the climb out of Gehennom slippery.
+    if g.in_hell() && up && g.u.amulet && !new_dgn && how != GO_PORTAL && from.dlev < g.dgn[from.dnum.to_u64()].levels - 3 && g.one(4 + g.context) {
+        let odds = 3 + g.u.align
+        let diff = if odds <= 1 { 0 } else { g.rn2(odds) }
+        to = LevId { dnum: from.dnum, dlev: min(from.dlev + diff, g.dgn[from.dnum.to_u64()].levels - 1) }
+        g.alert("A mysterious force momentarily surrounds you...")
+        g.context += g.rn2(diff + 2)
+        if to == from { g.teleport_hero(true)?; return }
+        how = GO_RANDOM
+    }
+    if g.is_level("x-strt") && !new_dgn && to.dlev > from.dlev && !g.quest_ok() { g.pline("A mysterious force prevents you from descending."); return }
+    if to == from { return }
+    let was_hell = g.in_hell()
+    let from_temp: i64 = if g.lvl.hot { 1 } else if g.lvl.cold { - 1 } else { 0 }
+    let for_good = to.dnum == DN_PLANES && new_dgn
+    g.leave_rooms()?
+    g.u.trap = 0
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { g.expel(i) } }
+    g.u.stuck = 0
+    g.u.underwater = false
+    g.u.hidden = false
+    let friends = g.take_followers()
+    g.purge()
+    g.lvl.left_at = g.moves
+    let old = std.mem.replace(mut g.lvl, Level {})
+    if for_good { g.away = []; g.migrants = [] } else { g.away.push(move old) }
+    let fresh = true
+    for j in 0..g.away.len() { if g.away[j].id == to { g.lvl = std.mem.replace(mut g.away[j], Level {}); fresh = false; let last = g.away.len() - 1; if j != last { let e = std.mem.replace(mut g.away[last], Level {}); g.away[j] = move e }; let _ = g.away.pop() ?? Level {}; break } }
+    g.u.x = 0
+    g.u.y = 0
+    if fresh { g.mklev(to) } else { g.set_gem_probs(max(g.depth_of(to), 1)) }
+    g.u.at = to
+    let dn = to.dnum.to_u64()
+    if dn.to_i64() == DN_VLAD || dn.to_i64() == DN_SOKO { if g.dgn[dn].reached == 0 || to.dlev < g.dgn[dn].reached { g.dgn[dn].reached = to.dlev } } else if to.dlev > g.dgn[dn].reached { g.dgn[dn].reached = to.dlev }
+    // Find a place to stand.
+    let placed = false
+    if how == GO_PORTAL && to.dnum != DN_PLANES { for j in 0..g.lvl.traps.len() { if g.lvl.traps[j].kind == k.MAGIC_PORTAL && !placed { g.lvl.traps[j].seen = true; let t = g.lvl.traps[j]; g.place_hero(t.x, t.y); placed = true } } }
+    else if (how == GO_DOWN || how == GO_UP) && to.dnum != DN_PLANES {
+        let best: Option<Stair> = .None
+        for s in g.lvl.stairs { if s.to == from { best = .Some(s) } }
+        if best is .None { best = g.stair_dir(how == GO_DOWN) }
+        if best is .Some(s) {
+            g.place_hero(s.x, s.y)
+            placed = true
+            let thing: str = if s.ladder { "ladder" } else { "stairs" }
+            if how == GO_UP { g.say(.Dim, "You climb up the $thing.") }
+            else if g.airborne() { g.say(.Dim, if s.ladder { "You fly down along the ladder." } else { "You fly down the stairs." }) }
+            else if g.burden() > 0 || g.prop(k.FUMBLING) { g.bad("You fall down the $thing."); if g.u.steed != 0 { g.u.steed = 0; g.bad("You are thrown from your steed.") }; g.hit_physical(g.rnd(3), if s.ladder { "falling off a ladder" } else { "tumbling down a flight of stairs" })? }
+            else { g.say(.Dim, if s.ladder { "You climb down the ladder." } else { "You descend the stairs." }) }
+        }
+    }
+    if !placed { g.arrive_random(up) }
+    if g.mon_at(g.u.x, g.u.y) is .Some(i) { if g.lvl.mons[i].id != g.u.steed { if g.near_spot(g.u.x, g.u.y, g.lvl.mons[i].num) is .Some(p) { g.put_mon(i, p.x, p.y) } else { let _ = g.rloc(i) } } }
+    if !fresh { g.catch_up() }
+    g.place_followers(move friends)
+    g.arrivals()
+    g.steps_taken = []
+    g.run_timers()
+    if g.lvl.premapped && fresh { g.premap() }
+    g.vision_stale = true
+    g.look_around()
+    if how == GO_FALL { g.self_touch("Falling, you")? }
+    g.arrival_news(from, was_hell, fresh, new_dgn, from_temp)?
+    g.enter_rooms()?
+    if how == GO_FALL && g.u.at == to { let d = g.d(max(g.depth_of(to) - g.depth_of(from), 1), 6); g.pline("You hit the ground."); g.hit_physical(d, "falling down a mine shaft")? }
+    if g.u.at == to { if g.is_liquid(g.u.x, g.u.y) { g.into_liquid()? } else { g.look_here(true) } }
+    g.interrupt()
+}
+/// The whole map of a puzzle level is known from the start.
+fn Game.premap(mut g: Game) {
+    for x in 1..COLNO { for y in 0..ROWNO { if g.typ(x, y) != k.STONE { g.map_ground(x, y) } } }
+    for j in 0..g.lvl.traps.len() { g.lvl.traps[j].seen = true }
+}
+/// What is worth saying about a new place.
+fn Game.arrival_news(mut g: Game, from: LevId, was_hell: bool, fresh: bool, new_dgn: bool, temp: i64) fails { Stop } {
+    let id = g.lvl.id
+    if g.lvl.note.len() > 0 && fresh { for l in g.lvl.note.lines() { let t = g.quest_fill(l); g.pline(t) }; g.lvl.note = "" }
+    let sp = g.special_here()
+    if !was_hell && g.in_hell() {
+        if sp == "valley" { g.alert("You arrive at the Valley of the Dead..."); g.pline("The odor of burnt flesh and decay pervades the air."); g.hear("groans and moans everywhere.") }
+        else { g.alert("It is hot here. You ${if g.hallu() { "smell hamburgers" } else { "sense" }} smoke...") }
+        g.achieve(k.ACH_HELL)
+    }
+    if g.in_hell() && sp != "valley" { g.u.gehennom = true }
+    if id.dnum == DN_PLANES {
+        if new_dgn { g.achieve(k.ACH_ENDG) }
+        if sp == "astral" && fresh { g.astral_arrival()?; g.achieve(k.ACH_ASTR) } else if new_dgn && g.u.amulet { g.wizard_returns() }
+    } else if id.dnum == DN_QUEST { g.quest_arrive(new_dgn)? }
+    else if sp == "knox" && (fresh || g.vit[k.PM_CROESUS.to_u64()].died == 0) { g.alert("You have penetrated a high security area!"); g.alert("An alarm sounds!"); for i in 0..g.lvl.mons.len() { g.lvl.mons[i].sleeping = false } }
+    else if id.dnum == DN_MINES { if new_dgn { g.achieve(k.ACH_MINE) }; if g.lvl.town && fresh { g.achieve(k.ACH_TOWN) } }
+    else if id.dnum == DN_SOKO { if new_dgn { g.achieve(k.ACH_SOKO) } }
+    else {
+        if fresh && sp == "rogue" { g.pline("You enter what seems to be an older, more primitive world.") } else if fresh && sp.starts_with("bigrm") { g.achieve(k.ACH_BGRM) }
+        g.quest_call(from)?
+    }
+    let now: i64 = if g.lvl.hot { 1 } else if g.lvl.cold { - 1 } else { 0 }
+    if now != temp && !(g.in_hell() && !was_hell) { if now > 0 { g.pline("It is hot here.") } else if now < 0 { g.pline("It is cold here.") } else if temp > 0 { g.pline("The heat is gone.") } else { g.pline("You are out of the cold.") } }
+    if fresh && g.is_role(k.PM_TOURIST) { g.more_exp(max(g.difficulty(), 1), 0) }
+}
+/// Leaving the dungeon by the way in.
+pub fn Game.escape(mut g: Game) fails { Stop } {
+    g.finish(ESCAPED, if g.u.amulet { "escaped the dungeon with the Amulet of Yendor" } else { "escaped the dungeon" })?
+}
+/// Uses the stairs or ladder the hero stands on.
+pub fn Game.take_stairs(mut g: Game, up: bool) fails { Stop } {
+    let s = g.stair_at(g.u.x, g.u.y)
+    if g.u.trap > 0 { g.pline("You are ${if g.u.traptype == k.TT_PIT { "stuck in the pit" } else { "held, and cannot go ${if up { "up" } else { "down" }}" }}."); let _ = g.struggle(g.u.x, g.u.y)?; return }
+    if g.u.stuck != 0 { if g.mon_i(g.u.stuck) is .Some(i) { g.pline("You are ${if g.u.swallowed { "inside" } else { "held by" }} ${g.mon_nam(i)}."); return } }
+    if !up {
+        let kd = g.trap_kind(g.u.x, g.u.y)
+        if s is .None && (kd == k.HOLE || kd == k.TRAPDOOR) { g.did_move = true; g.pline("You ${if g.airborne() { "dive" } else { "jump" }} into the hole!".replace("jump into the hole", if kd == k.HOLE { "jump into the hole" } else { "step onto the trap door" })); g.fall_through(true)?; return }
+        if s is .None && is_pit(kd) { g.did_move = true; g.pline("You carefully lower yourself into the pit."); g.u.trap = g.rn1(6, 2); g.u.traptype = k.TT_PIT; g.vision_stale = true; return }
+        if g.typ(g.u.x, g.u.y) == k.POOL || g.typ(g.u.x, g.u.y) == k.MOAT { if g.levitating() { g.pline("You are floating high above the water."); return } }
+    }
+    let Some(st) = s else { g.pline(if up { "You can't go up here." } else { "You can't go down here." }); return }
+    if st.up != up { g.pline(if up { "You can't go up here." } else { "You can't go down here." }); return }
+    if !up && g.levitating() { g.pline("You are floating high above the ${if st.ladder { "ladder" } else { "stairs" }}."); return }
+    if up && g.burden() > 3 { g.pline("Your load is too heavy to climb the ${if st.ladder { "ladder" } else { "stairs" }}."); return }
+    if up && st.to.dlev <= 0 || up && st.to.dnum == DN_PLANES {
+        if !g.u.amulet {
+            if !g.yes("There are no more levels above. Beware, there will be no return! Still climb?")? { return }
+            g.did_move = true
+            g.escape()?
+            return
+        }
+        g.did_move = true
+        g.goto_level(LevId { dnum: DN_PLANES, dlev: 1 }, GO_RANDOM)?
+        return
+    }
+    g.did_move = true
+    g.goto_level(st.to, if up { GO_UP } else { GO_DOWN })?
+}
+/// Steps through a magic portal.
+fn Game.use_portal(mut g: Game, t: Trap) fails { Stop } {
+    if g.u.at.dnum == DN_PLANES {
+        g.pline("You activate a magic portal!")
+        if !g.u.amulet { g.pline("You feel dizzy for a moment, but nothing happens..."); return }
+        // Earth is the fifth plane and Astral the first.
+        g.goto_level(LevId { dnum: DN_PLANES, dlev: g.lvl.id.dlev - 1 }, GO_RANDOM)?
+        return
+    }
+    if t.dst.dlev <= 0 { g.pline("You feel dizzy for a moment, but nothing happens..."); return }
+    g.pline("You activate a magic portal!")
+    g.stun(g.timeout(k.STUNNED) + 2, true)
+    g.pline("You feel slightly dizzy, and step out somewhere else.")
+    g.goto_level(t.dst, GO_PORTAL)?
+}
+
+// ---- teleporting ------------------------------------------------------------------------
+
+/// Teleports the hero on this level. `forced` ignores the level's own rules.
+pub fn Game.teleport_hero(mut g: Game, forced: bool) fails { Stop } {
+    if g.lvl.noteleport && !forced { g.pline("A mysterious force prevents you from teleporting!"); return }
+    if g.u.amulet && !forced && g.one(3) { g.pline("You feel disoriented for a moment."); return }
+    if g.u.at.dnum == DN_PLANES && !forced && g.at_water() { g.pline("You feel disoriented for a moment."); return }
+    if g.prop(k.TELEPORT_CONTROL) && !g.stunned() && !forced && !g.helpless() {
+        if g.confused() && g.rn2(5) != 0 { g.pline("Oops...") }
+        else {
+            g.pline("Where do you want to be teleported?")
+            if g.getpos("Teleport to")? is .Some(p) {
+                if p.x == g.u.x && p.y == g.u.y { if g.yes("Stay where you are?")? { return } }
+                else if g.tele_ok(p.x, p.y) { g.beam_hero(p.x, p.y)?; return }
+                g.pline("Sorry...")
+            }
+        }
+    }
+    let Some(p) = g.random_spot() else { g.pline("You shudder for a moment."); return }
+    g.beam_hero(p.x, p.y)?
+}
+fn Game.beam_hero(mut g: Game, x: i64, y: i64) fails { Stop } {
+    g.leave_rooms()?
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { g.expel(i) } }
+    g.u.stuck = 0
+    g.place_hero(x, y)
+    g.interrupt()
+    g.look_around()
+    g.enter_rooms()?
+    if g.is_liquid(x, y) { g.into_liquid()? }
+    g.enter_trap(false)?
+    g.look_here(true)
+}
+/// A level picked at random for level teleporters.
+pub fn Game.random_level(mut g: Game) -> i64 {
+    let id = g.lvl.id
+    if g.rn2(5) == 0 || id.dnum == DN_KNOX || id.dnum == DN_PLANES { return id.dlev }
+    let lo: i64 = 1
+    let hi = min(g.dgn[id.dnum.to_u64()].levels, max(g.dgn[id.dnum.to_u64()].reached, 1) + 3)
+    if id.dnum == DN_DOOM { hi = min(hi, g.level_of("medusa").dlev) }
+    let n = g.rn1(max(hi - lo + 1, 1), lo)
+    if n >= id.dlev { n += 1 }
+    if n > hi { n = if hi >= id.dlev && id.dlev > lo { id.dlev - 1 } else { hi } }
+    n
+}
+/// Teleports the hero between levels.
+pub fn Game.level_tele(mut g: Game, wizard: bool) fails { Stop } {
+    if (g.u.amulet || g.u.at.dnum == DN_PLANES || g.lvl.id.dnum == DN_SOKO) && !wizard { g.pline("You feel very disoriented for a moment."); return }
+    let to: i64 = 0
+    if g.prop(k.TELEPORT_CONTROL) && !g.stunned() && !g.helpless() || wizard {
+        let s = g.getlin("To what level do you want to teleport? (a number)")?
+        let bad = g.confused() && g.rnl(5) != 0
+        if bad { g.pline("Oops...") }
+        let n = std.num.parse_i64(s.trim()) ?? - 999
+        if n != - 999 { to = if bad { g.random_depth() } else { n } }
+        else {
+            g.pline(if s.trim().len() == 0 { "Never mind." } else { "You shudder for a moment." })
+            if s.trim().len() == 0 && g.confused() { to = g.random_depth() } else { return }
+        }
+    } else { to = g.random_depth() }
+    if to == g.depth() && !wizard { g.pline("You shudder for a moment."); return }
+    if to <= 0 {
+        if g.in_hell() { g.pline("You feel deeply buried for a moment."); to = 1 }
+        else if to < 0 && g.prop(k.TELEPORT_CONTROL) {
+            if to <= - 10 { g.alert("You arrive in heaven."); g.verb("Thou art early, but we'll admit thee."); g.finish(DIED, "went to heaven prematurely")?; return }
+            g.alert("You are now high above the clouds!")
+            if g.airborne() { g.good("You escape by flying down."); g.goto_level(LevId { dnum: DN_DOOM, dlev: 1 }, GO_RANDOM)? } else { g.bad("Unfortunately, you don't know how to fly. You plummet a few thousand feet to your death."); g.u.hp = 0; g.die(DIED, "!teleported out of the dungeon and fell to ${if g.u.female { "her" } else { "his" }} death")? }
+            return
+        } else { to = 1 }
+    }
+    g.goto_depth(to)?
+}
+/// A depth picked at random.
+pub fn Game.random_depth(mut g: Game) -> i64 { let n = g.random_level(); let id = LevId { dnum: g.lvl.id.dnum, dlev: n }; g.depth_of(id) }
+/// Goes to a depth in the current branch, or in the main dungeon when that is shallower.
+fn Game.goto_depth(mut g: Game, n: i64) fails { Stop } {
+    let d = g.lvl.id.dnum
+    let base = g.dgn[d.to_u64()].depth
+    let to = LevId { dnum: d, dlev: n - base + 1 }
+    if to.dlev < 1 && d != DN_DOOM {
+        // Too shallow for this branch: go to the main dungeon above it.
+        to = LevId { dnum: DN_DOOM, dlev: max(n, 1) }
+    }
+    if to.dnum == DN_DOOM && to.dlev > g.dgn[0].levels {
+        // Gehennom only opens to those who have walked in.
+        if g.u.gehennom || g.dgn[DN_HELL.to_u64()].reached > 0 { to = LevId { dnum: DN_HELL, dlev: min(to.dlev - g.dgn[0].levels, max(g.dgn[DN_HELL.to_u64()].reached, 1)) } }
+        else { to.dlev = g.dgn[0].levels; if g.level_of("castle").dlev < to.dlev { to = g.level_of("castle") }; g.pline("Sorry...") }
+    }
+    if to.dnum == DN_DOOM && !g.u.gehennom { let mx = g.level_of("medusa"); if to.dlev > mx.dlev && g.dgn[0].reached < mx.dlev && !g.prop(k.TELEPORT_CONTROL) { to.dlev = mx.dlev } }
+    if to.dnum == DN_HELL && !g.u.invoked { to.dlev = min(to.dlev, g.dgn[DN_HELL.to_u64()].levels - 1) }
+    if to.dnum == DN_QUEST { to.dlev = min(to.dlev, max(g.dgn[DN_QUEST.to_u64()].reached, 1)) }
+    to.dlev = clamp(to.dlev, 1, g.dgn[to.dnum.to_u64()].levels)
+    if to == g.lvl.id { g.pline("You shudder for a moment."); return }
+    g.goto_level(to, GO_RANDOM)?
+    g.pline("You materialize on a different level!")
+}

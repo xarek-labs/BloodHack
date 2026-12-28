@@ -1,0 +1,613 @@
+/// Everyone with something to say: chatting, the Oracle, the watch, vault guards, the quest
+/// and the Wizard's meddling. After NetHack's sounds.c, rumors.c, vault.c, quest.c, questpgr.c
+/// and wizard.c; a modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+pub fn Game.tell(mut g: Game, title: str, text: str) { g.leaves.push(Leaf { title: title.clone(), text: text.clone() }) }
+
+// ---- chatting ---------------------------------------------------------------------------
+
+pub fn Game.chat(mut g: Game) fails { Stop } {
+    if g.poly() && mt(g.form()).snd == k.MS_SILENT { g.pline("As ${an(mname(g.form()))}, you cannot speak."); return }
+    if g.timeout(k.STRANGLED) > 0 { g.pline("You can't speak. You're choking!"); return }
+    if g.u.swallowed { g.pline("They won't hear you out there."); return }
+    if g.u.underwater { g.pline("Your speech is unintelligible underwater."); return }
+    if !g.deaf() && g.top_obj(g.u.x, g.u.y) is .Some(j) { if g.costly(g.u.x, g.u.y) && g.lvl.objs[j].cls != k.COIN_CLASS { g.price_quote(); return } }
+    let Some((a, b, c)) = g.getdir("Talk to whom? (in what direction)")? else { return }
+    if c != 0 { if c > 0 && g.mon_i(g.u.steed) is .Some(m) { g.did_move = true; g.converse(m)?; return }; g.pline("They won't hear you ${if c < 0 { "up" } else { "down" }} there."); return }
+    if a == 0 && b == 0 { g.pline("Talking to yourself is a bad habit for a dungeoneer."); return }
+    let (x, y) = (g.u.x + a, g.u.y + b)
+    let Some(i) = g.mon_at(x, y) else {
+        for j in g.objs_at(x, y) { if g.lvl.objs[j].otyp == k.STATUE { g.pline(if g.hallu() { "The statue seems to ignore you." } else { "The statue doesn't answer." }); return } }
+        if g.deaf() { return }
+        if is_wall(g.typ(x, y)) { g.pline("It's like talking to a wall."); return }
+        g.pline("There is nobody there to talk to.")
+        return
+    }
+    if g.lvl.mons[i].hidden || g.lvl.mons[i].ap == 1 || g.lvl.mons[i].ap == 2 { g.pline("There is nobody there to talk to."); return }
+    g.lvl.mons[i].wait = false
+    if !g.lvl.mons[i].can_move() && g.lvl.mons[i].priest is .None && g.lvl.mons[i].shk is .None { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} seems not to notice you.") }; return }
+    if g.lvl.mons[i].tame > 0 && g.lvl.mons[i].eating > 0 { g.pline("${g.Mon_nam(i)} is eating noisily."); return }
+    if g.deaf() { g.pline("You can't hear a thing."); return }
+    g.did_move = true
+    g.converse(i)?
+}
+fn Game.price_quote(mut g: Game) {
+    let n: i64 = 0
+    for j in g.objs_at(g.u.x, g.u.y) { let o = g.lvl.objs[j].clone(); if o.cls != k.COIN_CLASS && !o.nocharge && n < 12 { let p = g.cost_of(o); g.verb("${cap(g.doname(o))}: $p zorkmid${if p == 1 { "" } else { "s" }}${if o.quan > 1 { " each" } else { "" }}."); n += 1 } }
+    if n == 0 { g.pline("There is nothing for sale here.") }
+}
+/// What a monster says.
+fn Game.converse(mut g: Game, i: u64) fails { Stop } {
+    let n = g.lvl.mons[i].num
+    let t = mt(n)
+    let who = g.Mon_nam(i)
+    let s = g.station(n)
+    let pax = g.lvl.mons[i].peaceful
+    let tame = g.lvl.mons[i].tame
+    let hungry = tame > 0 && g.pet_hungry(i)
+    let upset = g.lvl.mons[i].conf || g.lvl.mons[i].flee || g.lvl.mons[i].trapped
+    if g.lvl.mons[i].shk is .Some(_) { g.shk_chat(i); return }
+    if g.lvl.mons[i].priest is .Some(_) { g.priest_talk(i)?; return }
+    if s == k.MS_SILENT { g.pline("$who makes no sound."); return }
+    if s == k.MS_LEADER || s == k.MS_NEMESIS || s == k.MS_GUARDIAN { g.quest_chat(i)?; return }
+    let say: str = ""    // spoken aloud
+    let does: str = ""   // described
+    match s {
+        k.MS_ORACLE => { g.consult(i)?; return }
+        k.MS_PRIEST => { g.priest_talk(i)?; return }
+        k.MS_VAMPIRE => {
+            let kin = g.poly() && is_vampire(g.form())
+            if tame > 0 { say = if kin { if g.night { "Good evening to you, Master!" } else { "Good day to you, Master. Why do we not rest?" } } else if g.night { "I beg you, help me satisfy this growing craving!" } else { "I find myself growing a little weary." } }
+            else if pax { say = if kin && g.night { "Good feeding, ${if g.u.female { "sister" } else { "brother" }}!" } else { "I only drink... potions." } }
+            else { say = if kin { "This is my hunting ground that you dare to prowl!" } else if g.one(2) { "I vant to suck your ${g.part("blood")}!" } else { "I vill come after ${if g.poly() { an(mname(g.form())) } else { "the ${g.race().name}" }} without regret!" } }
+        }
+        k.MS_WERE => if g.moon == 4 && g.night { does = "throws back ${his(g.lvl.mons[i])} head and lets out a blood curdling ${if n == k.PM_HUMAN_WERERAT { "shriek" } else { "howl" }}!"; g.wake_near(g.lvl.mons[i].x, g.lvl.mons[i].y, 121, false) } else { does = "whispers inaudibly. All you can make out is \"moon\"." },
+        k.MS_BARK => does = if g.moon == 4 && g.night { "howls." } else if pax { if tame > 0 && (upset || hungry || tame < 5) { "whines." } else { "barks." } } else { "growls." },
+        k.MS_MEW => does = if tame > 0 { if upset || tame < 5 { "yowls." } else if hungry { "meows." } else { "purrs." } } else if pax { "snarls." } else { "growls!" },
+        k.MS_GROWL => does = if pax { "snarls." } else { "growls!" },
+        k.MS_ROAR => does = if pax { "snarls." } else { "roars!" },
+        k.MS_SQEEK => does = "squeaks.",
+        k.MS_SQAWK => if n == k.PM_RAVEN && !pax { say = "Nevermore!" } else { does = "squawks." },
+        k.MS_HISS => if !pax { does = "hisses!" } else { g.did_move = false; return },
+        k.MS_BUZZ => does = if pax { "drones." } else { "buzzes angrily." },
+        k.MS_GRUNT => does = "grunts.",
+        k.MS_NEIGH => does = if tame < 5 { "neighs." } else if hungry { "whinnies." } else { "whickers." },
+        k.MS_MOO => does = if tame > 0 { "moos." } else { "bellows!" },
+        k.MS_BELLOW => does = "bellows!",
+        k.MS_CHIRP => does = "chirps.",
+        k.MS_WAIL => does = "wails mournfully.",
+        k.MS_GROAN => does = if g.one(3) { "groans." } else { "" },
+        k.MS_GURGLE => does = "gurgles.",
+        k.MS_BURBLE => does = "burbles.",
+        k.MS_TRUMPET => { does = "trumpets!"; g.wake_near(g.lvl.mons[i].x, g.lvl.mons[i].y, 121, false) }
+        k.MS_SHRIEK => { does = "shrieks."; g.aggravate() }
+        k.MS_IMITATE => does = "imitates you.",
+        k.MS_BONES => { g.pline("$who rattles noisily."); g.bad("You freeze for a moment."); g.helpless_for(2, "scared by rattling", ""); return }
+        k.MS_LAUGH => does = ["giggles.", "chuckles.", "snickers.", "laughs."][g.rn2(4).to_u64()].clone(),
+        k.MS_MUMBLE => does = "mumbles incomprehensibly.",
+        k.MS_DJINNI => if tame > 0 { say = "Sorry, I'm all out of wishes." } else if pax { if n == k.PM_WATER_DEMON { does = "gurgles." } else { say = "I'm free!" } } else { say = if n == k.PM_PRISONER { "Get me out of here." } else { "This will teach you not to disturb me!" } },
+        k.MS_BOAST => if !pax { match g.rn2(4) { 0 => does = "boasts about ${his(g.lvl.mons[i])} gem collection.", 1 => does = "complains about a diet of mutton.", _ => { does = "shouts \"Fee Fie Foe Foo!\" and guffaws."; g.wake_near(g.lvl.mons[i].x, g.lvl.mons[i].y, 49, false) } } } else { does = "discusses dungeon exploration." },
+        k.MS_ORC => if f2(n, k.M2_ORC) && !(g.race().mnum == k.PM_ORC) { does = "grunts." } else { let (a, b) = g.small_talk(i); say = a; does = b },
+        k.MS_HUMANOID => { let (a, b) = g.small_talk(i); say = a; does = b }
+        k.MS_SEDUCE => if t.sym != k.S_NYMPH && !pax { g.seduced(i)?; return } else { match if g.u.female != g.lvl.mons[i].female { g.rn2(3) } else { 0 } { 2 => say = "Hello, sailor.", 1 => does = "comes on to you.", _ => does = "cajoles you." } },
+        k.MS_ARREST => say = if pax { "Just the facts, ${if g.u.female { "Ma'am" } else { "Sir" }}." } else { ["Anything you say can be used against you.", "You're under arrest!", "Stop in the name of the Law!"][g.rn2(3).to_u64()].clone() },
+        k.MS_BRIBE => if pax && tame == 0 { g.demand_bribe(i)?; return } else { g.cuss(i); return },
+        k.MS_CUSS => if !pax { g.cuss(i); return } else { say = if t.sym == k.S_ANGEL { "It's not too late." } else { "We're all doomed." } },
+        k.MS_SPELL => does = "seems to mutter a cantrip.",
+        k.MS_NURSE => {
+            let armed_ = if g.worn_i(k.W_WEP) is .Some(w) { g.inv[w].is_weapon() } else { false }
+            say = if g.lvl.mons[i].cancelled { "I hate this job!" } else if armed_ { "Put that weapon away before you hurt someone!" } else if g.wears(k.W_ARMC | k.W_ARM | k.W_ARMH | k.W_ARMS | k.W_ARMG | k.W_ARMF) { if g.is_role(k.PM_HEALER) { "Doc, I can't help you unless you cooperate." } else { "Please undress so I can examine you." } } else if g.wears(k.W_ARMU) { "Take off your shirt, please." } else { "Relax, this won't hurt a bit." }
+        }
+        k.MS_GUARD => say = if g.gold() > 0 { "Please drop that gold and follow me." } else { "Please follow me." },
+        k.MS_SOLDIER => say = if pax { ["What lousy pay we're getting here!", "The food's not fit for Orcs!", "My feet hurt, I've been on them all day!"][g.rn2(3).to_u64()].clone() } else { ["Resistance is useless!", "You're dog meat!", "Surrender!"][g.rn2(3).to_u64()].clone() },
+        k.MS_RIDER => if n == k.PM_DEATH && g.one(10) { does = "is busy reading a copy of Sandman #8." } else { say = "Who do you think you are, War?" },
+        _ => does = "says nothing.",
+    }
+    if does.len() > 0 { g.pline("$who $does") } else if say.len() > 0 { g.pline("$who:"); g.verb(say) }
+}
+fn Game.pet_hungry(g: Game, i: u64) -> bool { if g.lvl.mons[i].edog is .Some(e) { g.moves > e.hungrytime } else { false } }
+fn Game.small_talk(mut g: Game, i: u64) -> (str, str) {
+    let n = g.lvl.mons[i].num
+    let (hp, mx) = (g.lvl.mons[i].hp, g.lvl.mons[i].hpmax)
+    if !g.lvl.mons[i].peaceful { return ("", "threatens you.") }
+    if g.lvl.mons[i].flee { return ("", "wants nothing to do with you.") }
+    if hp < mx / 4 { return ("", "moans.") }
+    if g.lvl.mons[i].conf || g.lvl.mons[i].stun { let z = g.rn2(3); return (if z == 0 { "Huh?" } else if z == 1 { "What?" } else { "Eh?" }, "") }
+    if g.lvl.mons[i].blind() { return ("I can't see!", "") }
+    if g.lvl.mons[i].trapped { return ("I'm trapped!", "") }
+    if hp < mx / 2 { return ("", "asks for a potion of healing.") }
+    if g.pet_hungry(i) { return ("I'm hungry.", "") }
+    if f2(n, k.M2_ELF) { return ("", "curses orcs.") }
+    if f2(n, k.M2_DWARF) { return ("", "talks about mining.") }
+    if has(mt(n).f2, k.M2_MAGIC) { return ("", "talks about spellcraft.") }
+    if mt(n).sym == k.S_CENTAUR { return ("", "discusses hunting.") }
+    if f2(n, k.M2_GNOME) { return (if g.hallu() && g.one(2) { "Phase one, collect underpants." } else { "Many enter the dungeon, and few return to the sunlit lands." }, "") }
+    if n == k.PM_HOBBIT { return ("", if hp < mx { "complains about unpleasant dungeon conditions." } else { "asks you about the One Ring." }) }
+    if n == k.PM_ARCHEOLOGIST { return ("", "describes a recent article in \"Spelunker Today\" magazine.") }
+    if n == k.PM_TOURIST { return ("Aloha.", "") }
+    ("", "discusses dungeon exploration.")
+}
+
+// ---- the Oracle -------------------------------------------------------------------------
+
+fn Game.consult(mut g: Game, i: u64) fails { Stop } {
+    let n = g.Mon_nam(i)
+    if !g.lvl.mons[i].peaceful { g.pline("$n is in no mood for consultations."); return }
+    let gold = g.gold()
+    if gold == 0 { g.pline("You have no gold."); return }
+    let major = 500 + 50 * g.u.level
+    let l: Vec<Choice> = [Choice { id: 1, key: 'm', text: "Minor consultation (50 zorkmids)" }, Choice { id: 2, key: 'M', text: "Major consultation ($major zorkmids)" }]
+    let Some(c) = g.pick_one("\"Wilt thou settle for a consultation?\" (You have $gold gold.)", move l)? else { return }
+    let want = if c == 1 { 50 } else { major }
+    if c == 1 && gold < 50 { g.pline("You don't even have enough money for that!"); return }
+    let paid = min(want, gold)
+    g.pay_to(i, paid)
+    let xp: i64 = 0
+    if c == 1 {
+        let r = g.rumor(1)
+        g.alert("The Oracle ${if g.hallu() { "scornfully says" } else { "pronounces" }}:")
+        g.verb(r)
+        xp = if g.u.oracle & 1 != 0 { 5 } else { 5 * 5 / 2 }
+        if g.u.oracle & 1 == 0 { xp = paid / 5; g.u.oracle |= 1 } else { xp = 0 }
+    } else {
+        g.oracle_says(paid < major)
+        if g.u.oracle & 2 == 0 { xp = paid / (if g.u.oracle & 1 != 0 { 25 } else { 10 }); g.u.oracle |= 2 }
+        if paid < major { xp /= 2 }
+    }
+    g.achieve(k.ACH_ORCL)
+    if xp > 0 { g.more_exp(xp, paid / 50); g.gain_by_exp() }
+}
+fn Game.gain_by_exp(mut g: Game) { if g.u.level < 30 && g.u.exp >= exp_needed(g.u.level) { g.gain_level(true) } }
+fn Game.oracle_says(mut g: Game, cheap: bool) {
+    let parts: Vec<str> = []
+    let cur: str = ""
+    for l in data.ORACLES.lines() { if l.starts_with("-----") { if cur.trim().len() > 0 { parts.push(cur.clone()) }; cur = "" } else { cur.push(l); cur.push("\n") } }
+    if cur.trim().len() > 0 { parts.push(cur.clone()) }
+    if parts.len() < 2 { return }
+    if cheap { g.pline("The Oracle scornfully takes all your gold and says:"); let t = parts[0].clone(); g.tell("The Oracle", t); return }
+    // Each prophecy is heard once before any comes round again.
+    if g.oracles.len() == 0 { for i in 1..parts.len().to_i64() { g.oracles.push(i) } }
+    let j = g.rn2(g.oracles.len().to_i64()).to_u64()
+    let q = g.oracles[j].to_u64()
+    let _ = g.oracles.remove(j) ?? 0
+    g.pline("The Oracle meditates for a moment and then intones:")
+    let t = if q < parts.len() { parts[q].clone() } else { parts[1].clone() }
+    g.tell("The Oracle", t)
+}
+
+// ---- the watch --------------------------------------------------------------------------
+
+/// The town watch notices the hero wrecking something.
+pub fn Game.watch_dig(mut g: Game, x: i64, y: i64) {
+    if !g.lvl.town || g.u.at.dnum != DN_MINES { return }
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp <= 0 || !is_watch(g.lvl.mons[i].num) || !g.lvl.mons[i].can_move() || g.lvl.mons[i].blind() || !g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) || !g.lvl.mons[i].peaceful { continue }
+        let t = g.typ(x, y)
+        let what: str = if t == k.FOUNTAIN { "fountain" } else if t == k.TREE { "tree" } else if g.is_door(x, y) { "door" } else { "wall" }
+        if g.lvl.scolded { g.verb("Halt, vandal! You're under arrest!"); g.anger_watch() } else { g.verb("Hey, stop ${if t == k.FOUNTAIN { "using the" } else { "damaging the" }} $what!"); g.lvl.scolded = true }
+        g.interrupt()
+        return
+    }
+}
+
+// ---- vault guards -----------------------------------------------------------------------
+
+fn Game.in_vault(g: Game, x: i64, y: i64) -> i64 { let r = g.inside(x, y); if r >= 0 && g.lvl.rooms[r.to_u64()].rtype == k.VAULT { r } else { - 1 } }
+/// The nearest corridor outside, for a guard to come from and lead to.
+fn Game.guard_goal(g: Game, but: Pos) -> Option<Pos> {
+    for d in 2..COLNO {
+        for y in g.u.y - d..g.u.y + d + 1 { for x in g.u.x - d..g.u.x + d + 1 { if max(max(y - g.u.y, g.u.y - y), max(x - g.u.x, g.u.x - x)) == d && isok(x, y) && g.typ(x, y) == k.CORR && !(x == but.x && y == but.y) && !g.in_cells(x, y) { return .Some(Pos { x, y }) } } }
+    }
+    .None
+}
+fn Game.in_cells(g: Game, x: i64, y: i64) -> bool { for c in g.lvl.guard.cells { if c.x == x && c.y == y { return true } }; false }
+/// Called every turn: how long has the hero been in a vault?
+pub fn Game.vault_turn(mut g: Game) fails { Stop } {
+    if g.lvl.guard.cells.len() > 0 && g.lvl.guard.done { g.fade_corridor() }
+    let r = g.in_vault(g.u.x, g.u.y)
+    if r < 0 { g.u.vault = 0; return }
+    let dead = g.vit[k.PM_GUARD.to_u64()].died
+    if dead < 2 || dead < 50 && g.rn2(dead * dead) == 0 { g.u.vault += 1 }
+    if g.u.vault < 30 || g.u.vault % 15 != 0 { return }
+    for m in g.lvl.mons { if m.hp > 0 && m.guard { return } }
+    let Some(p) = g.guard_goal(Pos {}) else { return }
+    let q = g.lvl.rooms[r.to_u64()]
+    // Walk from the hero toward the corridor until the wall.
+    let (x, y) = (g.u.x, g.u.y)
+    for _ in 0..80 { if g.typ(x, y) != k.ROOM { break }; let (a, b) = (p.x - x, p.y - y); if max(a, - a) >= max(b, - b) { x += sgn(a) } else { y += sgn(b) } }
+    if x == g.u.x && y == g.u.y || g.typ(x, y) == k.ROOM { return }
+    if x < q.lx - 1 || x > q.hx + 1 || y < q.ly - 1 || y > q.hy + 1 { return }
+    // Corners make poor doors.
+    if (x == q.lx - 1 || x == q.hx + 1) && (y == q.ly - 1 || y == q.hy + 1) { y = clamp(y, q.ly, q.hy) }
+    let was = g.typ(x, y)
+    g.lvl.guard = Vault { room: r, goal: p, warned: 1 }
+    g.lvl.guard.cells.push(Trap { x, y, kind: was, note: g.flags(x, y) })
+    g.set_typ(x, y, k.DOOR)
+    g.set_flags(x, y, k.D_NODOOR)
+    let id = g.makemon(k.PM_GUARD, x, y, MM_NOMSG | MM_NOGRP)
+    let Some(i) = g.mon_i(id) else { g.set_typ(x, y, was); g.lvl.guard = Vault {}; return }
+    g.lvl.guard.id = id
+    g.lvl.mons[i].guard = true
+    g.lvl.mons[i].peaceful = true
+    g.lvl.mons[i].wait = false
+    g.vision_stale = true
+    g.interrupt()
+    g.alert(if g.sees_mon(i) { "Suddenly one of the Vault's guards enters!" } else { "Someone else has entered the Vault." })
+    if g.u.helpless > 0 || g.timeout(k.STRANGLED) > 0 { g.verb("I'll be back when you're ready to speak to me!"); g.dismiss_guard(i); return }
+    let name: str = ""
+    for _ in 0..3 { if name.len() == 0 { let s = g.getlin("\"Hello stranger, who are you?\"")?; name = s.trim().clone() } }
+    if g.u.align == 1 && !same_words(name, g.u.name) { g.adjalign(- 1) }
+    if same_words(name, "Croesus") || same_words(name, "Kroisos") || same_words(name, "Creosote") {
+        if g.vit[k.PM_CROESUS.to_u64()].died == 0 { g.verb("Oh, yes, of course. Sorry to have disturbed you."); g.dismiss_guard(i) } else { g.verb("Back from the dead, are you? I'll remedy that!"); g.lvl.mons[i].peaceful = false }
+        return
+    }
+    g.verb("I don't know you.")
+    if g.gold() == 0 { g.verb("Please follow me.") } else { g.verb("Most likely all your gold was stolen from this vault. Please drop that gold and follow me."); g.lvl.guard.asked += 1 }
+}
+fn Game.dismiss_guard(mut g: Game, i: u64) { g.lvl.mons[i].hp = - 9999; g.lvl.mons[i].guard = false; g.lvl.guard.done = true; g.vision_stale = true; g.fade_corridor() }
+/// Puts back the rock where the guard's corridor was, wherever nobody is looking.
+pub fn Game.fade_corridor(mut g: Game) {
+    let done = g.lvl.guard.done
+    let saw = false
+    for _ in 0..200 {
+        if g.lvl.guard.cells.len() == 0 { break }
+        let c = g.lvl.guard.cells[0]
+        let here = g.u.x == c.x && g.u.y == c.y
+        let inn = g.in_cells(g.u.x, g.u.y)
+        if here || !(done && !inn) && g.couldsee(c.x, c.y) || !done && g.lvl.guard.cells.len() <= 1 { break }
+        if g.mon_at(c.x, c.y) is .Some(m) { if g.lvl.mons[m].guard { break }; if !g.rloc(m) { break } }
+        if g.typ(c.x, c.y) == k.CORR && g.cansee(c.x, c.y) { saw = true }
+        g.set_typ(c.x, c.y, c.kind)
+        g.set_flags(c.x, c.y, c.note)
+        let _ = g.lvl.guard.cells.remove(0) ?? Trap {}
+        g.vision_stale = true
+    }
+    if saw { g.pline("The corridor disappears.") }
+    if g.lvl.guard.cells.len() == 0 && done { g.lvl.guard = Vault {} }
+}
+/// A guard's turn: 0 stayed, 1 moved, 2 gone, -1 let it fight.
+pub fn Game.guard_move(mut g: Game, i: u64) -> i64 fails { Stop } {
+    if g.lvl.guard.id != g.lvl.mons[i].id { return - 1 }
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let me_in = g.in_vault(g.u.x, g.u.y) >= 0
+    if !g.lvl.mons[i].peaceful { return - 1 }
+    let rich = g.gold() > 0
+    let first = g.lvl.guard.cells.len() == 1
+    let far = !next2(x, y, g.u.x, g.u.y)
+    if first {
+        if me_in && (rich || far) {
+            let w = g.lvl.guard.warned
+            if w == 3 { g.verb("${if g.lvl.guard.asked > 0 || !rich { "I repeat, " } else { "" }}${if rich { "drop that gold and " } else { "" }}follow me!"); if rich { g.lvl.guard.asked += 1 } }
+            if w == 7 { g.verb("You've been warned, knave!"); g.lvl.mons[i].peaceful = false; g.near_hero(i); let c = g.lvl.guard.cells[0]; if g.mon_at(c.x, c.y) is .None { g.set_typ(c.x, c.y, c.kind); g.set_flags(c.x, c.y, c.note); g.lvl.guard = Vault {} }; return - 1 }
+            if g.u.helpless == 0 { g.lvl.guard.warned += 1 }
+            return 0
+        }
+        if !me_in {
+            if rich { g.lvl.mons[i].peaceful = false; g.lvl.guard.done = true; let _ = g.rloc(i); g.pline("You hear the shrill sound of a guard's whistle."); g.fade_corridor(); return - 1 }
+            if g.udist(x, y) <= 100 { g.verb("Well, begone.") }
+            g.dismiss_guard(i)
+            return 2
+        }
+    } else if rich && (me_in || g.in_cells(g.u.x, g.u.y)) {
+        if g.lvl.guard.warned < 6 { g.lvl.guard.warned = 6; g.verb("Drop all your gold, scoundrel!"); return 0 }
+        g.verb("So be it, rogue!")
+        g.lvl.mons[i].peaceful = false
+        return - 1
+    } else if !me_in && !g.in_cells(g.u.x, g.u.y) && g.lvl.guard.cells.len() > 2 { g.pline("${g.Mon_nam(i)}, confused, disappears."); g.dismiss_guard(i); return 2 }
+    // Gold left in the corridor is picked up.
+    for c in 0..g.lvl.guard.cells.len() {
+        let q = g.lvl.guard.cells[c]
+        for j in g.objs_at(q.x, q.y) { if g.lvl.objs[j].cls == k.COIN_CLASS { let o = g.lift(j); mon_take(mut g.lvl.mons[i], move o); if g.cansee(q.x, q.y) { g.pline("${g.Mon_nam(i)} picks up the gold.") }; g.lvl.guard.warned = 5; return 0 } }
+    }
+    if far { if g.one(10) && !g.u.swallowed { g.verb("Move along!") }; g.fade_corridor(); return 0 }
+    // Dig the next square of the corridor.
+    let goal = g.lvl.guard.goal
+    if !me_in {
+        for r in [0i64, 2, 4, 6] {
+            let (a, b) = (x + dx(r), y + dy(r))
+            if !isok(a, b) || g.in_cells(a, b) || g.in_vault(a, b) >= 0 { continue }
+            let t = g.typ(a, b)
+            if t == k.STONE || is_wall(t) || t == k.SDOOR || g.is_pool(a, b) { continue }
+            // Reached the open dungeon.
+            g.lvl.guard.done = true
+            if t == k.SCORR { g.set_typ(a, b, k.CORR) }
+            g.lvl.mons[i].hp = - 9999
+            g.lvl.mons[i].guard = false
+            if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} points the way out, and is gone.") } else { g.pline("The guard is gone.") }
+            g.vision_stale = true
+            return 2
+        }
+    }
+    let (a, b) = (goal.x - x, goal.y - y)
+    let (nx, ny) = if max(a, - a) >= max(b, - b) { (x + sgn(a), y) } else { (x, y + sgn(b)) }
+    if nx == x && ny == y { g.lvl.guard.done = true; g.dismiss_guard(i); return 2 }
+    let t = g.typ(nx, ny)
+    if g.mon_at(nx, ny) is .Some(m) { if m != i { let _ = g.rloc(m) } }
+    if nx == g.u.x && ny == g.u.y { return 0 }
+    if !g.in_cells(nx, ny) {
+        g.lvl.guard.cells.push(Trap { x: nx, y: ny, kind: t, note: g.flags(nx, ny) })
+        if t == k.STONE || t == k.SCORR { g.set_typ(nx, ny, k.CORR); g.set_flags(nx, ny, 0) } else if is_wall(t) || t == k.SDOOR { g.set_typ(nx, ny, k.DOOR); g.set_flags(nx, ny, k.D_NODOOR) }
+    }
+    g.lvl.mons[i].x = nx
+    g.lvl.mons[i].y = ny
+    g.vision_stale = true
+    1
+}
+
+// ---- quest text -------------------------------------------------------------------------
+
+/// Reads one entry from the quest's text file. `who` is a role code or "common".
+fn quest_entry(who: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let head: str = "   $who = {"
+    let item: str = "      $key = {"
+    let (sec, ent, long) = (false, false, false)
+    let cur: str = ""
+    for l in data.script("quest").lines() {
+        if !sec { if l == head { sec = true }; continue }
+        if !ent { if l.starts_with("   }") { return out }; if l == item { ent = true }; continue }
+        if long { if (try l.find("]]")).ok() is .Some(i) { cur.push(l[..i]); out.push(cur); return out }; cur.push(l); cur.push("\n"); continue }
+        if l.starts_with("      }") { return out }
+        let t = l.trim()
+        if t.starts_with("synopsis") || t.starts_with("output") { continue }
+        if (try t.find("[[")).ok() is .Some(i) { let rest = t[i + 2..].clone(); if (try rest.find("]]")).ok() is .Some(j) { out.push(rest[..j].clone()); return out }; cur = rest; cur.push("\n"); long = true; continue }
+        if (try t.find("\"")).ok() is .Some(i) { let q: str = ""; let j = i + 1; for _ in 0..t.len() { if j >= t.len() || t.byte(j) == '"' { break }; if t.byte(j) == 0x5C && j + 1 < t.len() { j += 1; q.push_byte(if t.byte(j) == 'n' { 0x0A } else { t.byte(j) }) } else { q.push_byte(t.byte(j)) }; j += 1 }; out.push(q) }
+    }
+    out
+}
+/// Fills in the %-codes of quest text.
+fn Game.quest_fill(g: Game, s: str) -> str {
+    let out: str = ""
+    let r = g.role()
+    let i: u64 = 0
+    for _ in 0..s.len() {
+        if i >= s.len() { break }
+        if s.byte(i) != '%' || i + 1 >= s.len() { out.push_byte(s.byte(i)); i += 1; continue }
+        let c = s.byte(i + 1)
+        i += 2
+        let fem = g.u.female
+        let w: str = ""
+        if c == 'p' { w = g.u.name.clone() } else if c == 'c' { w = g.role_name() } else if c == 'r' { w = g.rank() } else if c == 'R' { w = g.rank_at(14) }
+        else if c == 's' { w = if fem { "sister" } else { "brother" } } else if c == 'S' { w = if fem { "daughter" } else { "son" } }
+        else if c == 'l' { w = the_name(r.leader) } else if c == 'i' { w = r.inter.clone() } else if c == 'O' || c == 'o' { let a = arti(r.arti).name; w = if a.starts_with("The ") { a[4..].clone() } else { a.clone() }; w = "the $w"; if c == 'O' { let z = w.find(" of ") ?? w.len(); w = w[..z].clone() } }
+        else if c == 'n' { w = the_name(r.nemesis) } else if c == 'g' { w = mname(r.guard) } else if c == 'G' { w = if g.god_is_female(g.u.align0) { "goddess" } else { "god" } }
+        else if c == 'H' { w = r.home.clone() } else if c == 'a' { w = align_word(g.u.align0) } else if c == 'A' { w = align_word(g.u.align) } else if c == 'd' { w = g.god(g.u.align0) }
+        else if c == 'D' { w = g.god(1) } else if c == 'C' { w = "chaotic" } else if c == 'N' { w = "neutral" } else if c == 'L' { w = "lawful" }
+        else if c == 'x' { w = if g.blind() { "sense" } else { "see" } } else if c == 'Z' { w = "The Dungeons of Doom" } else if c == '%' { w = "%" } else { w = "" }
+        // A letter after the code asks for a form of it.
+        if i < s.len() && c != '%' {
+            let m = s.byte(i)
+            let who_f = if c == 'n' { f2(r.nemesis, k.M2_FEMALE) } else if c == 'l' { f2(r.leader, k.M2_FEMALE) } else { fem }
+            let used = true
+            if m == 'a' { w = an(w) } else if m == 'A' { w = cap(an(w)) } else if m == 'C' { w = cap(w) } else if m == 'P' { w = cap(plural(w)) } else if m == 'p' { w = plural(w) } else if m == 's' { w = s_suffix(w) } else if m == 'S' { w = cap(s_suffix(w)) } else if m == 't' { if w.starts_with("the ") || w.starts_with("The ") { w = w[4..].clone() } }
+            else if m == 'h' && (c == 'n' || c == 'l' || c == 'd') { w = if c == 'd' && g.god_is_female(g.u.align0) || c != 'd' && who_f { "she" } else { "he" } } else if m == 'H' && (c == 'n' || c == 'l' || c == 'd') { w = if who_f { "She" } else { "He" } } else if m == 'i' && (c == 'n' || c == 'l' || c == 'd') { w = if who_f { "her" } else { "him" } } else if m == 'I' && (c == 'n' || c == 'l' || c == 'd') { w = if who_f { "Her" } else { "Him" } } else if m == 'j' && (c == 'n' || c == 'l' || c == 'd') { w = if who_f { "her" } else { "his" } } else if m == 'J' && (c == 'n' || c == 'l' || c == 'd') { w = if who_f { "Her" } else { "His" } }
+            else { used = false }
+            if used { i += 1 }
+        }
+        out.push(w)
+    }
+    out
+}
+fn Game.god_is_female(g: Game, a: i64) -> bool { let r = if g.u.gods >= 0 { data.ROLES[g.u.gods.to_u64()].clone() } else { g.role() }; let n = if a > 0 { r.lgod.clone() } else if a == 0 { r.ngod.clone() } else { r.cgod.clone() }; n.starts_with("_") }
+/// Shows a passage of the quest's story, or says it if it is only a line.
+pub fn Game.quest_note(mut g: Game, key: str) {
+    let code = g.role().code.clone()
+    let v = quest_entry(code, key)
+    if v.len() == 0 && key == "goal_alt" { v = quest_entry(code, "goal_next") }
+    if v.len() == 0 { v = quest_entry("common", key) }
+    if v.len() == 0 { return }
+    let t = g.quest_fill(v[g.rn2(v.len().to_i64()).to_u64()])
+    if t.len() > 90 || t.contains("\n") { g.tell("The Quest", t); g.say(.Dim, "(The Quest: see the page shown, or the message history.)") } else { g.alert(t) }
+}
+pub fn Game.quest_pure(g: Game) -> i64 { if g.u.align != g.u.align0 && !g.wears_opposite() { - 1 } else if g.u.record >= 20 && g.u.align == g.u.align0 { 1 } else { 0 } }
+fn Game.wears_opposite(g: Game) -> bool { g.worn_type(k.W_ARMH) == k.HELM_OF_OPPOSITE_ALIGNMENT }
+pub fn Game.quest_ok(g: Game) -> bool { (g.u.qquest || g.u.qdone) && g.quest_pure() > 0 || g.u.qleadead }
+/// Arriving somewhere in the quest dungeon.
+pub fn Game.quest_arrive(mut g: Game, new_dgn: bool) fails { Stop } {
+    if g.u.qdone { return }
+    let sp = g.special_here()
+    let from = g.u.y0
+    let _ = from
+    if sp.ends_with("-strt") { if !g.u.qbegun { g.quest_note("firsttime"); g.u.qbegun = true } else if new_dgn { g.quest_note(if g.u.qready <= 2 { "nexttime" } else { "othertime" }) } }
+    else if sp.ends_with("-loca") { if g.u.qnemdead { return }; g.quest_note(if g.u.qloc { "locate_next" } else { "locate_first" }); g.u.qloc = true }
+    else if sp.ends_with("-goal") { if g.u.qnemdead { return }; if g.u.qgoal == 0 { g.quest_note("goal_first"); g.u.qgoal = 1 } else { let here = false; for o in g.lvl.objs { if o.is_quest_art() { here = true } }; for m in g.lvl.mons { if m.hp > 0 { for o in m.inv { if o.is_quest_art() { here = true } } } }; g.quest_note(if here { "goal_next" } else { "goal_alt" }); if g.u.qgoal < 7 { g.u.qgoal += 1 } } }
+}
+/// The quest leader calls the hero from afar on the level with the portal.
+pub fn Game.quest_call(mut g: Game, from: LevId) fails { Stop } {
+    let _ = from
+    let Some(q) = g.quest_door() else { return }
+    if !(q == g.lvl.id) || g.u.qexpelled || g.u.qleadead { return }
+    if g.u.qcalled == 0 { g.u.qcalled = 1; g.quest_note("quest_portal"); return }
+    if g.u.qcalled == 1 { g.u.qcalled = 2; g.quest_note("quest_portal_again"); return }
+    if g.u.qcalled == 2 && !g.u.qdone { g.u.qcalled = 3; g.quest_note("quest_portal_demand") }
+}
+/// The level of the main dungeon that the quest portal is on.
+pub fn Game.quest_door(g: Game) -> Option<LevId> { for b in g.branches { if b.from.dnum == DN_QUEST { return .Some(b.to) }; if b.to.dnum == DN_QUEST { return .Some(b.from) } }; .None }
+fn Game.expel_from_quest(mut g: Game, seal: bool) fails { Stop } {
+    g.halt()
+    let Some(q) = g.quest_door() else { return }
+    if seal { g.u.qexpelled = true; for j in 0..g.away.len() { if g.away[j].id == q { let keep: Vec<Trap> = []; for t in g.away[j].traps { if t.kind != k.MAGIC_PORTAL { keep.push(t) } }; g.away[j].traps = move keep } } }
+    g.goto_level(q, if seal { GO_RANDOM } else { GO_PORTAL })?
+}
+/// Quest figures speak up when the hero is beside them.
+pub fn Game.quest_talk(mut g: Game, i: u64) fails { Stop } {
+    let n = g.lvl.mons[i].num
+    if n == g.role().leader {
+        if !g.lvl.mons[i].peaceful { if !g.u.qangry { g.quest_note("leader_last") }; g.u.qangry = true; g.lvl.mons[i].wait = false }
+        // Once per visit, not every turn.
+        if g.lvl.mons[i].strat == 1 { return }
+        g.lvl.mons[i].strat = 1
+        if !g.special_here().ends_with("-strt") { return }
+        if !g.u.qangry { g.interrupt(); g.leader_chat(i)? }
+        return
+    }
+    if g.station(n) == k.MS_NEMESIS { g.nemesis_speaks(); return }
+    if n == k.PM_PRISONER && g.lvl.mons[i].wait { g.pline("${g.Mon_nam(i)} speaks:"); g.verb("I'm finally free!"); g.lvl.mons[i].wait = false; g.lvl.mons[i].peaceful = true; g.adjalign(3) }
+}
+fn Game.quest_chat(mut g: Game, i: u64) fails { Stop } {
+    let n = g.lvl.mons[i].num
+    let r = g.role()
+    if n == r.leader { g.leader_chat(i)?; return }
+    if g.station(n) == k.MS_NEMESIS { if g.lvl.mons[i].strat == 0 { g.lvl.mons[i].strat = 1 }; g.quest_note("discourage"); return }
+    if n == r.guard { g.quest_note(if g.u.questart && g.u.qnemdead { "guardtalk_after" } else { "guardtalk_before" }) } else { g.pline("${g.Mon_nam(i)} ${if g.lvl.mons[i].peaceful { "discusses dungeon exploration." } else { "threatens you." }}") }
+}
+fn Game.nemesis_speaks(mut g: Game) {
+    if g.u.questart && g.u.qkills == 0 { g.quest_note("nemesis_wantsit"); g.u.qkills = 1 }
+    else if g.u.qgoal == 1 || !g.u.qnem { g.quest_note("nemesis_first"); g.u.qgoal = max(g.u.qgoal, 1) + 1 }
+    else if g.one(10) { g.quest_note("discourage") }
+    g.u.qnem = true
+}
+fn Game.leader_chat(mut g: Game, i: u64) fails { Stop } {
+    if !g.lvl.mons[i].peaceful || g.u.qangry { return }
+    if g.u.qdone { if g.u.amulet { g.quest_note("hasamulet") } else { g.quest_note("posthanks") }; return }
+    if g.u.questart {
+        g.quest_note(if g.u.amulet { "hasamulet" } else { "offeredit" })
+        let bell = false
+        for j in 0..g.inv.len() { if g.inv[j].otyp == k.BELL_OF_OPENING { bell = true }; if g.inv[j].is_quest_art() { let o = std.mem.replace(mut g.inv[j], Obj {}); g.identify(mut o); g.inv[j] = move o } }
+        if !bell { g.quest_note("quest_complete_no_bell") }
+        g.u.qdone = true
+        return
+    }
+    if g.u.qquest { g.quest_note("encourage"); return }
+    if !g.u.qmet { g.quest_note("leader_first"); g.u.qmet = true; g.u.qready = 0 } else { g.quest_note("leader_next") }
+    if !g.special_here().ends_with("-strt") { return }
+    if g.u.level < 14 { g.quest_note("badlevel"); g.exercise(k.A_WIS, true); g.expel_from_quest(false)?; return }
+    let p = g.quest_pure()
+    if p < 0 { g.quest_note("banished"); g.u.qangry = true; g.expel_from_quest(true)? }
+    else if p == 0 { g.quest_note("badalign"); g.u.qready += 1; g.exercise(k.A_WIS, true); g.expel_from_quest(false)? }
+    else { g.quest_note("assignquest"); g.exercise(k.A_WIS, true); g.u.qquest = true }
+}
+
+// ---- the Wizard, the Book and the end ---------------------------------------------------
+
+/// The Wizard of Yendor interferes from afar.
+pub fn Game.intervene(mut g: Game) {
+    match if g.is_level("astral") { g.rnd(4) } else { g.rn2(6) } {
+        0 | 1 => g.pline("You feel vaguely nervous."),
+        2 => { if !g.blind() { g.bad("You notice a ${g.hcolor("black")} glow surrounding you.") }; g.curse_items() }
+        3 => { g.pline("You feel that monsters are aware of your presence."); g.aggravate() }
+        4 => g.nasties(),
+        _ => g.wizard_returns(),
+    }
+}
+/// A crowd of unpleasant creatures.
+fn Game.nasties(mut g: Game) {
+    let v: Vec<i64> = [k.PM_COCKATRICE, k.PM_ETTIN, k.PM_STALKER, k.PM_MINOTAUR, k.PM_OWLBEAR, k.PM_PURPLE_WORM, k.PM_ROCK_TROLL, k.PM_XAN, k.PM_VROCK, k.PM_ZRUTY, k.PM_ELF_NOBLE, k.PM_ELVEN_MONARCH, k.PM_YELLOW_DRAGON, k.PM_IRON_GOLEM, k.PM_OCHRE_JELLY, k.PM_GREEN_SLIME, k.PM_DISENCHANTER, k.PM_RED_DRAGON, k.PM_BLACK_DRAGON, k.PM_GREEN_DRAGON, k.PM_COUATL, k.PM_CAPTAIN, k.PM_WINGED_GARGOYLE, k.PM_MASTER_MIND_FLAYER, k.PM_FIRE_ELEMENTAL, k.PM_JABBERWOCK, k.PM_ALEAX]
+    let n = if g.u.level < 3 { 1 } else if g.u.level < 5 { g.rnd(2) } else { g.rnd(4) + 1 }
+    for _ in 0..n { let m = v[g.rn2(v.len().to_i64()).to_u64()]; if g.vit[m.to_u64()].gone == 0 { let _ = g.makemon(m, g.u.x, g.u.y, MM_NOMSG); } }
+    g.alert("Monsters appear from nowhere!")
+}
+/// The Wizard comes back from the dead, or from wherever he was.
+pub fn Game.wizard_returns(mut g: Game) {
+    let word: str = "elude"
+    let id: i64 = 0
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 && g.lvl.mons[i].num == k.PM_WIZARD_OF_YENDOR { return } }
+    // Fetch him from another level if he is alive somewhere.
+    let found: Option<Mon> = .None
+    for j in 0..g.away.len() { for i in 0..g.away[j].mons.len() { if found is .None && g.away[j].mons[i].hp > 0 && g.away[j].mons[i].num == k.PM_WIZARD_OF_YENDOR && g.wizdead > 0 { found = .Some(std.mem.replace(mut g.away[j].mons[i], Mon { hp: - 9999 })) } } }
+    if found is .Some(m) { let w = m.clone(); w.sleeping = false; w.wait = false; id = w.id; g.lvl.mons.push(move w); let last = g.lvl.mons.len() - 1; g.near_hero(last) }
+    else { word = "kill"; id = g.makemon(k.PM_WIZARD_OF_YENDOR, g.u.x, g.u.y, MM_NOMSG) }
+    let Some(i) = g.mon_i(id) else { return }
+    g.lvl.mons[i].peaceful = false
+    g.lvl.mons[i].tame = 0
+    g.lvl.mons[i].wait = false
+    g.lvl.mons[i].sleeping = false
+    g.lvl.mons[i].revived = true
+    if !g.deaf() { g.alert("A voice booms out..."); g.verb("So thou thought thou couldst $word me, fool.") }
+}
+/// Reading the Book of the Dead.
+pub fn Game.dead_book(mut g: Game, i: u64) fails { Stop } {
+    g.pline("You turn the pages of the Book of the Dead...")
+    g.learn(k.SPE_BOOK_OF_THE_DEAD)
+    g.inv[i].dknown = true
+    g.inv[i].known = true
+    let (cu, bl) = (g.inv[i].cursed, g.inv[i].blessed)
+    let (x, y) = (g.u.x, g.u.y)
+    if g.on_inv_spot() && g.stair_at(x, y) is .None {
+        if cu { g.pline("The ${if g.blind() { "Book seems to be ignoring you" } else { "runes appear scrambled. You can't read them" }}!"); return }
+        if !g.u.bell || !g.u.menorah { g.pline("A chill runs down your ${g.part("spine")}."); if !g.u.bell { g.hear("a faint chime...") }; if !g.u.menorah { g.pline("Vlad's doppelganger is amused.") }; return }
+        let (a, b, bad) = (false, false, false)
+        for o in g.inv {
+            if o.otyp == k.CANDELABRUM_OF_INVOCATION && o.spe == 7 && o.lit { if o.cursed { bad = true } else { a = true } }
+            if o.otyp == k.BELL_OF_OPENING && g.moves - o.age < 5 { if o.cursed { bad = true } else { b = true } }
+        }
+        if bad { g.pline("The invocation fails!"); g.pline("At least one of your relics is cursed..."); return }
+        if a && b { g.invocation(); g.u.invoked = true; g.achieve(k.ACH_INVK); g.u.demigod = true; let n = g.d(2, 6); if g.u.udgcnt == 0 || g.u.udgcnt > n { g.u.udgcnt = n }; return }
+        g.pline("You have a feeling that something is amiss...")
+        cu = true
+    }
+    if cu {
+        g.alert("You raised the dead!")
+        if g.one(3) { let id = g.makemon(k.PM_MASTER_LICH, x, y, MM_NOINV); if id == 0 { let _ = g.makemon(k.PM_NALFESHNEE, x, y, MM_NOINV); } }
+        for j in 0..g.lvl.objs.len() { if j < g.lvl.objs.len() && g.lvl.objs[j].otyp == k.CORPSE && g.udist(g.lvl.objs[j].x, g.lvl.objs[j].y) < 100 { let _ = g.revive_floor(j); } }
+        g.raise_undead(x, y)
+    } else if bl {
+        for m in 0..g.lvl.mons.len() {
+            if g.lvl.mons[m].hp <= 0 || !undead(g.lvl.mons[m].num) || !g.cansee(g.lvl.mons[m].x, g.lvl.mons[m].y) { continue }
+            g.lvl.mons[m].peaceful = true
+            if sgn(mt(g.lvl.mons[m].num).aln) == sgn(g.u.align) && g.udist(g.lvl.mons[m].x, g.lvl.mons[m].y) < 4 { if g.lvl.mons[m].tame > 0 { if g.lvl.mons[m].tame < 20 { g.lvl.mons[m].tame += 1 } } else { g.tame(m) } } else { g.monflee(m, 0, false, true) }
+        }
+    } else { match g.rn2(3) { 0 => g.pline("Your ancestors are annoyed with you!"), 1 => g.pline("The headstones in the cemetery begin to move!"), _ => g.pline("Oh my! Your name appears in the book!") } }
+}
+/// The ritual opens a stairway to Moloch's Sanctum.
+fn Game.invocation(mut g: Game) {
+    let (cx, cy) = (g.u.x, g.u.y)
+    g.alert("The floor shakes violently under you!")
+    g.pline("The walls around you begin to bend and crumble!")
+    g.u.trap = 0
+    let (x0, x1, y0, y1) = (cx, cx, cy, cy)
+    for d in 0..7i64 {
+        if d > 0 { x0 -= 1; x1 += 1; if d != 3 { y0 -= 1; y1 += 1 } }
+        for x in x0..x1 + 1 { for y in y0..y1 + 1 {
+            if d > 0 && x != x0 && x != x1 && !(d != 3 && (y == y0 || y == y1)) { continue }
+            if x < 2 || y < 1 || x > COLNO - 2 || y > ROWNO - 2 { continue }
+            g.del_trap(x, y)
+            for z in 0..40 { let _ = z; if !g.boulder_at(x, y) { break }; let idx: Option<u64> = .None; for j in g.objs_at(x, y) { if g.lvl.objs[j].otyp == k.BOULDER { idx = .Some(j) } }; if idx is .Some(j) { if d != 1 && d != 4 && d != 5 { g.fracture(j) } else { let _ = g.lift(j); } } }
+            if d == 1 { if !g.is_pool(x, y) { g.set_typ(x, y, k.ROOM); g.set_flags(x, y, 0); g.lvl.traps.push(Trap { x, y, kind: k.FIRE_TRAP, seen: true }) } }
+            else if d == 4 || d == 5 { g.set_typ(x, y, k.MOAT); g.set_flags(x, y, 0) }
+            else { g.set_typ(x, y, k.ROOM); g.set_flags(x, y, 0) }
+            if d < 6 { g.set_lit(x, y, true) }
+        } }
+    }
+    g.good("You are standing at the top of a stairwell leading down!")
+    g.mkstairs(cx, cy, false, false)
+    g.vision_stale = true
+}
+/// Reaching the Astral Plane.
+pub fn Game.astral_arrival(mut g: Game) fails { Stop } {
+    let a = g.u.align
+    g.make_deaf(0)
+    if g.prop(k.CONFLICT) {
+        g.alert("A voice booms:")
+        g.verb("Thy desire for conflict shall be fulfilled!")
+        for _ in 0..g.rnd(4) + 1 { let id = g.makemon(k.PM_ANGEL, g.u.x, g.u.y, MM_NOMSG | MM_NOGRP); if g.mon_i(id) is .Some(i) { g.lvl.mons[i].peaceful = false; g.lvl.mons[i].minion = true } }
+        return
+    }
+    if g.u.record <= 8 { return }
+    g.alert("A voice whispers:")
+    g.verb("Thou hast been worthy of me!")
+    let id = g.makemon(k.PM_ANGEL, g.u.x, g.u.y, MM_NOMSG | MM_NOGRP)
+    let Some(i) = g.mon_i(id) else { return }
+    let _ = a
+    g.tame(i)
+    if g.lvl.mons[i].tame == 0 { g.lvl.mons[i].tame = 10 }
+    g.lvl.mons[i].peaceful = true
+    g.lvl.mons[i].minion = true
+    g.lvl.mons[i].wait = false
+    g.good(if g.blind() { "You feel the presence of a friendly angel near you." } else { "An angel appears near you." })
+    let l = g.rn1(8, 15)
+    g.lvl.mons[i].lev = l
+    let hp = g.d(l, 10) + 30 + g.rnd(30)
+    g.lvl.mons[i].hp = hp
+    g.lvl.mons[i].hpmax = hp
+    let s = g.mksobj(k.SILVER_SABER, false, false)
+    s.bless()
+    s.spe = g.rnd(4)
+    mon_take(mut g.lvl.mons[i], move s)
+    let r = g.mksobj(k.AMULET_OF_REFLECTION, false, false)
+    r.worn = k.W_AMUL
+    let last = g.lvl.mons[i].inv.len()
+    mon_take(mut g.lvl.mons[i], move r)
+    g.lvl.mons[i].inv[last].worn = k.W_AMUL
+}

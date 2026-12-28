@@ -1,0 +1,277 @@
+/// Beginning a game: who the hero is, what they carry, and their pet. After NetHack's
+/// role.c, u_init.c, attrib.c, weapon.c and dog.c; a modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+/// The player's choices. -1 leaves one to chance.
+@derive(bind.Pack)
+pub struct Setup { name: str = "", role: i64 = - 1, race: i64 = - 1, align: i64 = - 9, sex: i64 = - 1, pet: str = "", fruit: str = "", petname: str = "" }
+
+pub fn align_bit(a: i64) -> i64 { if a > 0 { k.ROLE_LAWFUL } else if a == 0 { k.ROLE_NEUTRAL } else { k.ROLE_CHAOTIC } }
+/// Whether a role, race, alignment and sex go together. -1 (or -9 for alignment) is undecided.
+pub fn fits(role: i64, race: i64, align: i64, sex: i64) -> bool {
+    let m: i64 = 0x7FFFFFFF
+    if role >= 0 { m &= data.ROLES[role.to_u64()].allow }
+    if race >= 0 { m &= data.RACES[race.to_u64()].allow }
+    if m & k.ROLE_RACEMASK == 0 || m & k.ROLE_ALIGNMASK == 0 || m & k.ROLE_GENDMASK == 0 { return false }
+    if align > - 9 && m & align_bit(align) == 0 { return false }
+    if sex >= 0 && m & (if sex == 1 { k.ROLE_FEMALE } else { k.ROLE_MALE }) == 0 { return false }
+    // Something must still be possible for each undecided part.
+    if role < 0 || race < 0 { for r in 0..data.ROLES.len().to_i64() { if role >= 0 && r != role { continue }; for c in 0..data.RACES.len().to_i64() { if race >= 0 && c != race { continue }; if fits_all(r, c, align, sex) { return true } } }; return false }
+    true
+}
+fn fits_all(r: i64, c: i64, align: i64, sex: i64) -> bool {
+    let m = data.ROLES[r.to_u64()].allow & data.RACES[c.to_u64()].allow
+    m & k.ROLE_RACEMASK != 0 && (if align > - 9 { m & align_bit(align) != 0 } else { m & k.ROLE_ALIGNMASK != 0 }) && (if sex >= 0 { m & (if sex == 1 { k.ROLE_FEMALE } else { k.ROLE_MALE }) != 0 } else { m & k.ROLE_GENDMASK != 0 })
+}
+/// Fills in whatever the player left to chance.
+pub fn Game.choose_hero(mut g: Game, s: Setup) -> Setup {
+    let r = s.clone()
+    if r.role >= 0 && r.race >= 0 && !fits(r.role, r.race, r.align, r.sex) { r.align = - 9; if !fits(r.role, r.race, - 9, r.sex) { r.sex = - 1 }; if !fits(r.role, r.race, - 9, r.sex) { r.race = - 1 } }
+    for _ in 0..1000 {
+        let ro = if r.role >= 0 { r.role } else { g.rn2(data.ROLES.len().to_i64()) }
+        let ra = if r.race >= 0 { r.race } else { g.rn2(data.RACES.len().to_i64()) }
+        let al = if r.align > - 9 { r.align } else { g.rn2(3) - 1 }
+        let sx = if r.sex >= 0 { r.sex } else { g.rn2(2) }
+        if fits_all(ro, ra, al, sx) { r.role = ro; r.race = ra; r.align = al; r.sex = sx; break }
+    }
+    if r.role < 0 { r.role = 11; r.race = 0; r.align = 0; r.sex = 1 }
+    if r.name.trim().len() == 0 { r.name = "Player" }
+    r
+}
+
+/// A new game, ready for the first command. The host fills in `moon`, `friday` and `night` first.
+pub fn new_game(seed: u64, setup: Setup, opts: Options, moon: i64, friday: bool, night: bool) -> Game {
+    let g = Game {}
+    g.seed_rng(seed)
+    g.seed = seed
+    g.opts = opts.clone()
+    g.moon = moon
+    g.friday = friday
+    g.night = night
+    let s = g.choose_hero(setup)
+    let name: str = s.name.trim().clone()
+    g.u.name = name
+    g.u.role = s.role
+    g.u.race = s.race
+    g.u.align = s.align
+    g.u.align0 = s.align
+    g.u.female = s.sex == 1
+    if s.fruit.trim().len() > 0 { let f: str = s.fruit.trim().clone(); g.opts.fruit = f }
+    g.opts.pet = s.pet.clone()
+    g.u.intr = Vec.filled<i64>(k.LAST_PROP.to_u64() + 8, 0)
+    g.u.extr = Vec.filled<i64>(k.LAST_PROP.to_u64() + 8, 0)
+    g.u.skills = Vec.filled<Skill>(k.P_NUM_SKILLS.to_u64(), Skill {})
+    g.vit = Vec.filled<Vital>(k.NUMMONS.to_u64(), Vital {})
+    g.arts = Vec.filled<bool>(data.ARTS.len(), false)
+    g.oracles = []
+    // A priest's gods are borrowed from another role.
+    g.u.gods = - 1
+    if g.role().lgod.len() == 0 { for _ in 0..50 { let q = g.rn2(data.ROLES.len().to_i64()); if data.ROLES[q.to_u64()].lgod.len() > 0 { g.u.gods = q; break } } }
+    g.init_objects()
+    g.init_dungeons()
+    // Body and mind.
+    g.u.level = 0
+    g.u.hpinc = []
+    g.u.eninc = []
+    for a in 0..6u64 { g.u.attr[a] = 10; g.u.amax[a] = 10 }
+    g.u.record = g.role().record
+    let hp = g.new_hp()
+    let en = g.new_en()
+    g.u.hp = hp
+    g.u.hpmax = hp
+    g.u.en = en
+    g.u.enmax = en
+    g.level_powers(0, 1)
+    g.u.level = 1
+    g.u.levelmax = 1
+    g.u.prayer = 300
+    g.u.hunger = 900
+    g.u.at = LevId { dnum: DN_DOOM, dlev: 1 }
+    g.starting_things()
+    g.starting_attrs()
+    g.starting_skills()
+    // The first level, with the hero on the up stairs.
+    g.mklev(LevId { dnum: DN_DOOM, dlev: 1 })
+    g.dgn[0].reached = 1
+    g.u.at = LevId { dnum: DN_DOOM, dlev: 1 }
+    let placed = false
+    if g.stair_dir(true) is .Some(q) { g.u.x = q.x; g.u.y = q.y; placed = true } else { for q in g.lvl.stairs { if q.up && !placed { g.u.x = q.x; g.u.y = q.y; placed = true } } }
+    if !placed { if g.random_spot() is .Some(p) { g.u.x = p.x; g.u.y = p.y } }
+    if g.mon_at(g.u.x, g.u.y) is .Some(i) { let _ = g.rloc(i); }
+    g.u.x0 = g.u.x
+    g.u.y0 = g.u.y
+    g.u.moves_left = 12
+    g.starting_pet(s.petname)
+    g.u.gold0 = g.gold()
+    g.seer = g.rnd(30)
+    g.moves = 1
+    g.update_worn()
+    g.vision_stale = true
+    g.look_around()
+    let sex: str = if g.role().name_f.len() == 0 && fits(g.u.role, g.u.race, g.u.align, 0) && fits(g.u.role, g.u.race, g.u.align, 1) { if g.u.female { " female" } else { " male" } } else { "" }
+    g.good("${g.greeting()} ${g.u.name}, welcome to BloodHack! You are a ${align_word(g.u.align)}$sex ${g.race().adj} ${g.role_name()}.")
+    if g.moon == 4 { g.good("You are lucky! Full moon tonight."); g.u.luck += 1 } else if g.moon == 0 { g.bad("Be careful! New moon tonight.") }
+    if g.friday { g.bad("Watch out! Bad things can happen on Friday the 13th."); g.u.luck -= 1 }
+    g
+}
+pub fn Game.greeting(g: Game) -> str { let m = g.role().mnum; if m == k.PM_KNIGHT { "Salutations" } else if m == k.PM_SAMURAI { "Konnichi wa" } else if m == k.PM_TOURIST { "Aloha" } else if m == k.PM_VALKYRIE { "Velkommen" } else { "Hello" } }
+
+// ---- inventory --------------------------------------------------------------------------
+
+fn swap_for(race: i64, t: i64) -> i64 {
+    let v: Vec<(i64, i64, i64)> = [
+        (k.PM_ELF, k.DAGGER, k.ELVEN_DAGGER), (k.PM_ELF, k.SPEAR, k.ELVEN_SPEAR), (k.PM_ELF, k.SHORT_SWORD, k.ELVEN_SHORT_SWORD), (k.PM_ELF, k.BOW, k.ELVEN_BOW), (k.PM_ELF, k.ARROW, k.ELVEN_ARROW),
+        (k.PM_ELF, k.HELMET, k.ELVEN_LEATHER_HELM), (k.PM_ELF, k.CLOAK_OF_DISPLACEMENT, k.ELVEN_CLOAK), (k.PM_ELF, k.CRAM_RATION, k.LEMBAS_WAFER),
+        (k.PM_ORC, k.DAGGER, k.ORCISH_DAGGER), (k.PM_ORC, k.SPEAR, k.ORCISH_SPEAR), (k.PM_ORC, k.SHORT_SWORD, k.ORCISH_SHORT_SWORD), (k.PM_ORC, k.BOW, k.ORCISH_BOW), (k.PM_ORC, k.ARROW, k.ORCISH_ARROW),
+        (k.PM_ORC, k.HELMET, k.ORCISH_HELM), (k.PM_ORC, k.SMALL_SHIELD, k.ORCISH_SHIELD), (k.PM_ORC, k.RING_MAIL, k.ORCISH_RING_MAIL), (k.PM_ORC, k.CHAIN_MAIL, k.ORCISH_CHAIN_MAIL), (k.PM_ORC, k.CRAM_RATION, k.TRIPE_RATION), (k.PM_ORC, k.LEMBAS_WAFER, k.TRIPE_RATION),
+        (k.PM_DWARF, k.SPEAR, k.DWARVISH_SPEAR), (k.PM_DWARF, k.SHORT_SWORD, k.DWARVISH_SHORT_SWORD), (k.PM_DWARF, k.HELMET, k.DWARVISH_IRON_HELM), (k.PM_DWARF, k.LEMBAS_WAFER, k.CRAM_RATION),
+        (k.PM_GNOME, k.BOW, k.CROSSBOW), (k.PM_GNOME, k.ARROW, k.CROSSBOW_BOLT),
+    ]
+    for (r, a, b) in v { if r == race && a == t { return b } }
+    t
+}
+/// One line of a starting kit.
+fn Game.give_kit(mut g: Game, e: data.StartItem, money: i64) {
+    if e.cls == k.COIN_CLASS { if money > 0 { g.give_gold(money) }; return }
+    let race = g.race().mnum
+    let n = e.min + g.rn2(e.max - e.min + 1)
+    let left = n
+    for _ in 0..n {
+        if left <= 0 { break }
+        let o = Obj {}
+        if e.otyp != 0 { o = g.mksobj(swap_for(race, e.otyp), true, false) }
+        else {
+            let t: i64 = k.PANCAKE
+            let known1 = false
+            for q in g.inv { if q.cls == k.SPBOOK_CLASS && ot(q.otyp).oc2 == 1 { known1 = true } }
+            for _ in 0..1000 {
+                let q = g.mkobj(e.cls, false)
+                let c = q.otyp
+                let bad = c == k.WAN_WISHING || c == k.RIN_LEVITATION || c == k.POT_HALLUCINATION || c == k.POT_ACID || c == k.SCR_AMNESIA || c == k.SCR_FIRE || c == k.SCR_BLANK_PAPER || c == k.SPE_BLANK_PAPER || c == k.RIN_AGGRAVATE_MONSTER || c == k.RIN_HUNGER || c == k.WAN_NOTHING || c == k.RIN_POISON_RESISTANCE && race == k.PM_ORC || c == k.SCR_ENCHANT_WEAPON && g.is_role(k.PM_MONK) || c == k.SPE_FORCE_BOLT && g.is_role(k.PM_WIZARD) || c == k.SPE_NOVEL
+                let far = e.cls == k.SPBOOK_CLASS && (ot(c).oc2 > (if known1 { 3 } else { 1 }) || !g.may_learn(ot(c).sub))
+                let twice = false
+                for z in g.inv { if z.otyp == c && e.cls != k.FOOD_CLASS { twice = true } }
+                if !bad && !far && !twice { t = c; break }
+            }
+            o = g.mksobj(swap_for(race, t), true, false)
+        }
+        // What the hero brings is never worn out already.
+        if g.moves <= 1 { o.ero = 0; o.ero2 = 0; o.proof = false; o.greased = false }
+        o.known = o.t().uses_known || o.known
+        o.dknown = true
+        o.bknown = true
+        o.rknown = true
+        if o.is_container() || o.otyp == k.STATUE { o.cknown = true; o.lknown = true; o.trapped = false }
+        o.cursed = false
+        if g.u.align != - 1 { o.poisoned = false }
+        let whole = false
+        if e.cls == k.WEAPON_CLASS || e.cls == k.TOOL_CLASS { o.quan = n; whole = true } else if o.cls == k.GEM_CLASS && o.otyp != k.FLINT && (o.otyp == k.LUCKSTONE || o.otyp == k.TOUCHSTONE || o.otyp == k.LOADSTONE) { o.quan = 1; whole = true } else if o.cls != k.GEM_CLASS { o.quan = 1 }
+        if e.spe != 127 { o.spe = e.spe; if o.otyp == k.MAGIC_MARKER && o.spe < 96 { o.spe += g.rn2(4) } } else if o.cls == k.RING_CLASS && o.t().charged && o.spe <= 0 { o.spe = g.rne(3) }
+        if e.bless != 2 { o.blessed = e.bless == 1 }
+        if o.known { g.learn(o.otyp) }
+        if o.otyp == k.OIL_LAMP { g.learn(k.POT_OIL) }
+        let t = o.otyp
+        let id = o.id
+        let _ = g.addinv(move o)
+        g.don(id)
+        if ot(t).cls == k.SPBOOK_CLASS && t != k.SPE_BLANK_PAPER { g.learn(t); let have = false; for z in g.u.spells { if z.otyp == t { have = true } }; if !have { g.u.spells.push(Spell { otyp: t, level: ot(t).oc2, know: KEEN }) } }
+        left -= 1
+        if whole { break }
+    }
+}
+fn Game.may_learn(g: Game, s: i64) -> bool { for (a, _) in g.role_skills() { if a == s { return true } }; g.role().spelspec > 0 && ot(g.role().spelspec).sub == s }
+/// Puts a starting item where it belongs.
+fn Game.don(mut g: Game, id: i64) {
+    let Some(i) = g.inv_by_id(id) else { return }
+    let o = g.inv[i].clone()
+    if o.cls == k.ARMOR_CLASS { let w = armor_slot(o); if w != 0 && !g.wears(w) && !(w == k.W_ARMS && g.two_handed()) { g.inv[i].worn = w } ; return }
+    if o.is_weapon() || o.cls == k.WEAPON_CLASS || o.otyp == k.TIN_OPENER || o.otyp == k.FLINT || o.otyp == k.ROCK {
+        if o.is_ammo() || o.is_missile() { if !g.wears(k.W_QUIVER) { g.inv[i].worn = k.W_QUIVER } }
+        else if !g.wears(k.W_WEP) && !(g.wears(k.W_ARMS) && o.t().big) { g.inv[i].worn = k.W_WEP } else if !g.wears(k.W_SWAPWEP) { g.inv[i].worn = k.W_SWAPWEP }
+    }
+}
+fn Game.knows_class(mut g: Game, c: i64) { for t in 1..k.NUM_OBJECTS { let o = ot(t); if o.cls != c || o.magic { continue }; g.learn(t) } }
+fn Game.starting_things(mut g: Game) {
+    let r = g.role().mnum
+    let money: i64 = 0
+    let kits: Vec<data.StartItem> = []
+    if r == k.PM_ARCHEOLOGIST { for e in data.INV_ARCHEOLOGIST { kits.push(e) }; if g.one(10) { for e in data.INV_TINOPENER { kits.push(e) } } else if g.one(4) { for e in data.INV_LAMP { kits.push(e) } } else if g.one(5) { for e in data.INV_MAGICMARKER { kits.push(e) } } }
+    else if r == k.PM_BARBARIAN { if g.rn2(100) >= 50 { for e in data.INV_BARBARIAN_0 { kits.push(e) } } else { for e in data.INV_BARBARIAN_1 { kits.push(e) } }; if g.one(6) { for e in data.INV_LAMP { kits.push(e) } } }
+    else if r == k.PM_CAVE_DWELLER { for e in data.INV_CAVE_MAN { kits.push(e) } }
+    else if r == k.PM_HEALER { money = g.rn1(1000, 1001); for e in data.INV_HEALER { kits.push(e) }; if g.one(25) { for e in data.INV_LAMP { kits.push(e) } } }
+    else if r == k.PM_KNIGHT { for e in data.INV_KNIGHT { kits.push(e) } }
+    else if r == k.PM_MONK { for e in data.INV_MONK { kits.push(e) }; let q = g.rn2(3); if q == 0 { for e in data.INV_HEALING_BOOK { kits.push(e) } } else if q == 1 { for e in data.INV_PROTECTION_BOOK { kits.push(e) } } else { for e in data.INV_CONFUSE_MONSTER_BOOK { kits.push(e) } }; if g.one(4) { for e in data.INV_MAGICMARKER { kits.push(e) } } else if g.one(10) { for e in data.INV_LAMP { kits.push(e) } } }
+    else if r == k.PM_CLERIC { for e in data.INV_PRIEST { kits.push(e) }; if g.one(5) { for e in data.INV_MAGICMARKER { kits.push(e) } } else if g.one(10) { for e in data.INV_LAMP { kits.push(e) } } }
+    else if r == k.PM_RANGER { for e in data.INV_RANGER { kits.push(e) } }
+    else if r == k.PM_ROGUE { for e in data.INV_ROGUE { kits.push(e) }; if g.one(5) { for e in data.INV_BLINDFOLD { kits.push(e) } } }
+    else if r == k.PM_SAMURAI { for e in data.INV_SAMURAI { kits.push(e) }; if g.one(5) { for e in data.INV_BLINDFOLD { kits.push(e) } } }
+    else if r == k.PM_TOURIST { money = g.rnd(1000); for e in data.INV_TOURIST { kits.push(e) }; if g.one(25) { for e in data.INV_TINOPENER { kits.push(e) } } else if g.one(25) { for e in data.INV_LEASH { kits.push(e) } } else if g.one(25) { for e in data.INV_TOWEL { kits.push(e) } } else if g.one(20) { for e in data.INV_MAGICMARKER { kits.push(e) } } }
+    else if r == k.PM_VALKYRIE { for e in data.INV_VALKYRIE { kits.push(e) }; if g.one(6) { for e in data.INV_LAMP { kits.push(e) } } }
+    else { for e in data.INV_WIZARD { kits.push(e) }; if g.one(5) { for e in data.INV_BLINDFOLD { kits.push(e) } } }
+    for e in kits { if e.cls != 0 { g.give_kit(e, 0) } }
+    let c = g.race().mnum
+    if c == k.PM_ORC && r != k.PM_WIZARD { for e in data.INV_XTRA_FOOD { if e.cls != 0 { g.give_kit(e, 0) } } }
+    if c == k.PM_ELF && (r == k.PM_CLERIC || r == k.PM_WIZARD) { let v: Vec<i64> = [k.WOODEN_FLUTE, k.TOOLED_HORN, k.WOODEN_HARP, k.BELL, k.BUGLE, k.LEATHER_DRUM]; let t = v[g.rn2(6).to_u64()]; g.give_kit(data.StartItem { otyp: t, spe: 0, cls: k.TOOL_CLASS, min: 1, max: 1, bless: 0 }, 0) }
+    if money > 0 { g.give_gold(money) }
+    // What people of this trade and race recognize.
+    if r == k.PM_BARBARIAN || r == k.PM_KNIGHT || r == k.PM_SAMURAI || r == k.PM_VALKYRIE || r == k.PM_RANGER || r == k.PM_ROGUE { g.knows_class(k.WEAPON_CLASS) }
+    if r == k.PM_BARBARIAN || r == k.PM_KNIGHT || r == k.PM_SAMURAI || r == k.PM_VALKYRIE || r == k.PM_MONK { g.knows_class(k.ARMOR_CLASS) }
+    if r == k.PM_ARCHEOLOGIST { g.learn(k.SACK); g.learn(k.TOUCHSTONE) } else if r == k.PM_HEALER { g.learn(k.POT_FULL_HEALING) } else if r == k.PM_MONK { g.learn(k.SHURIKEN) } else if r == k.PM_CLERIC { g.learn(k.POT_WATER) } else if r == k.PM_ROGUE { g.learn(k.SACK) }
+    if r == k.PM_KNIGHT { g.grant(k.JUMPING, FROM_OUTSIDE) }
+    let mine: Vec<i64> = if c == k.PM_ELF { [k.ELVEN_SHORT_SWORD, k.ELVEN_ARROW, k.ELVEN_BOW, k.ELVEN_SPEAR, k.ELVEN_DAGGER, k.ELVEN_BROADSWORD, k.ELVEN_MITHRIL_COAT, k.ELVEN_LEATHER_HELM, k.ELVEN_SHIELD, k.ELVEN_BOOTS, k.ELVEN_CLOAK] }
+        else if c == k.PM_DWARF { [k.DWARVISH_SPEAR, k.DWARVISH_SHORT_SWORD, k.DWARVISH_MATTOCK, k.DWARVISH_IRON_HELM, k.DWARVISH_MITHRIL_COAT, k.DWARVISH_CLOAK, k.DWARVISH_ROUNDSHIELD] }
+        else if c == k.PM_ORC { [k.ORCISH_SHORT_SWORD, k.ORCISH_ARROW, k.ORCISH_BOW, k.ORCISH_SPEAR, k.ORCISH_DAGGER, k.ORCISH_CHAIN_MAIL, k.ORCISH_RING_MAIL, k.ORCISH_HELM, k.ORCISH_SHIELD, k.URUK_HAI_SHIELD, k.ORCISH_CLOAK] } else { [] }
+    for t in mine { g.learn(t) }
+    for i in 0..g.info.len() { g.info[i].seen = g.info[i].known }
+    g.update_worn()
+}
+
+// ---- attributes, skills and the pet -----------------------------------------------------
+
+fn Game.roll_attr(mut g: Game) -> u64 { let x = g.rn2(100); let r = g.role(); for i in 0..6u64 { x -= r.dist[i]; if x < 0 { return i } }; 6 }
+fn Game.starting_attrs(mut g: Game) {
+    let r = g.role()
+    let c = g.race()
+    let np: i64 = 75
+    for i in 0..6u64 { g.u.attr[i] = r.base[i]; np -= r.base[i] }
+    let tries = 0i64
+    while np > 0 && tries < 100 { let i = g.roll_attr(); if i >= 6 || g.u.attr[i] >= c.max[i] { tries += 1; continue }; tries = 0; g.u.attr[i] += 1; np -= 1 }
+    tries = 0
+    while np < 0 && tries < 100 { let i = g.roll_attr(); if i >= 6 || g.u.attr[i] <= c.min[i] { tries += 1; continue }; tries = 0; g.u.attr[i] -= 1; np += 1 }
+    for i in 0..6u64 { g.u.amax[i] = g.u.attr[i]; if g.one(20) { let d = g.rn2(7) - 2; g.u.attr[i] = clamp(g.u.attr[i] + d, c.min[i], c.max[i]); g.u.amax[i] = max(g.u.amax[i], g.u.attr[i]) }; g.u.amax[i] = max(g.u.amax[i], g.u.attr[i]) }
+    // Nobody starts out too weak for their own pack.
+    for _ in 0..30 { if g.burden() == 0 { break }; if g.u.attr[0] < c.max[0] && g.u.attr[0] < 18 { g.u.attr[0] += 1; g.u.amax[0] = max(g.u.amax[0], g.u.attr[0]) } else if g.u.attr[4] < c.max[4] { g.u.attr[4] += 1; g.u.amax[4] = max(g.u.amax[4], g.u.attr[4]) } else { break } }
+}
+/// The skills open to the hero's role, with how far each can go.
+pub fn Game.role_skills(g: Game) -> Vec<(i64, i64)> {
+    let r = g.role().mnum
+    let v: Vec<(i64, i64)> = []
+    if r == k.PM_ARCHEOLOGIST { for e in data.SKILL_A { v.push(e) } } else if r == k.PM_BARBARIAN { for e in data.SKILL_B { v.push(e) } } else if r == k.PM_CAVE_DWELLER { for e in data.SKILL_C { v.push(e) } } else if r == k.PM_HEALER { for e in data.SKILL_H { v.push(e) } } else if r == k.PM_KNIGHT { for e in data.SKILL_K { v.push(e) } } else if r == k.PM_MONK { for e in data.SKILL_MON { v.push(e) } } else if r == k.PM_CLERIC { for e in data.SKILL_P { v.push(e) } } else if r == k.PM_RANGER { for e in data.SKILL_RAN { v.push(e) } } else if r == k.PM_ROGUE { for e in data.SKILL_R { v.push(e) } } else if r == k.PM_SAMURAI { for e in data.SKILL_S { v.push(e) } } else if r == k.PM_TOURIST { for e in data.SKILL_T { v.push(e) } } else if r == k.PM_VALKYRIE { for e in data.SKILL_V { v.push(e) } } else { for e in data.SKILL_W { v.push(e) } }
+    v
+}
+fn Game.starting_skills(mut g: Game) {
+    for o in g.inv { if o.is_ammo() { continue }; let s = weapon_skill(o); if s > 0 { g.u.skills[s.to_u64()].level = k.P_BASIC } }
+    if g.is_role(k.PM_HEALER) || g.is_role(k.PM_MONK) { g.u.skills[k.P_HEALING_SPELL.to_u64()].level = k.P_BASIC } else if g.is_role(k.PM_CLERIC) { g.u.skills[k.P_CLERIC_SPELL.to_u64()].level = k.P_BASIC } else if g.is_role(k.PM_WIZARD) { g.u.skills[k.P_ATTACK_SPELL.to_u64()].level = k.P_BASIC; g.u.skills[k.P_ENCHANTMENT_SPELL.to_u64()].level = k.P_BASIC }
+    for (s, m) in g.role_skills() { let i = s.to_u64(); g.u.skills[i].max = m; if g.u.skills[i].level == 0 { g.u.skills[i].level = k.P_UNSKILLED } }
+    let bare = k.P_BARE_HANDED_COMBAT.to_u64()
+    if g.u.skills[bare].max > k.P_EXPERT { g.u.skills[bare].level = k.P_BASIC }
+    if g.role().pet == k.PM_PONY { g.u.skills[k.P_RIDING.to_u64()].level = k.P_BASIC }
+    for i in 0..g.u.skills.len() { if g.u.skills[i].level > 0 { g.u.skills[i].max = max(g.u.skills[i].max, g.u.skills[i].level); g.u.skills[i].practice = if g.u.skills[i].level > 1 { practice_needed(g.u.skills[i].level - 1) } else { 0 } } }
+    g.unrestrict(ot(g.role().spelspec).sub)
+}
+fn Game.starting_pet(mut g: Game, name: str) {
+    if g.opts.pet == "none" { return }
+    let p = g.role().pet
+    let m = if p >= 0 { p } else if g.opts.pet == "cat" { k.PM_KITTEN } else if g.opts.pet == "dog" { k.PM_LITTLE_DOG } else if g.one(2) { k.PM_KITTEN } else { k.PM_LITTLE_DOG }
+    let id = g.makemon(m, g.u.x, g.u.y, MM_NOMSG | MM_NOGRP | MM_NOINV)
+    let Some(i) = g.mon_i(id) else { return }
+    let r = g.role().mnum
+    let n: str = name.trim().clone()
+    if n.len() == 0 && m == k.PM_LITTLE_DOG { if r == k.PM_CAVE_DWELLER { n = "Slasher" } else if r == k.PM_SAMURAI { n = "Hachi" } else if r == k.PM_BARBARIAN { n = "Idefix" } else if r == k.PM_RANGER { n = "Sirius" } }
+    g.lvl.mons[i].sleeping = false
+    g.lvl.mons[i].tame = 10
+    g.lvl.mons[i].peaceful = true
+    g.lvl.mons[i].name = n
+    g.lvl.mons[i].edog = .Some(Edog { hungrytime: g.moves + 1000, apport: g.acurr(k.A_CHA) })
+    if m == k.PM_PONY { let s = g.mksobj(k.SADDLE, true, false); s.worn = k.W_SADDLE; s.dknown = true; mon_take(mut g.lvl.mons[i], move s); let last = g.lvl.mons[i].inv.len() - 1; g.lvl.mons[i].inv[last].worn = k.W_SADDLE }
+}

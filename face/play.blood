@@ -1,0 +1,298 @@
+/// The screen of play: messages, the map, the hero's condition and the row of buttons.
+/// 2026-12-28; see LICENSE.
+namespace face
+
+pub fn tone_ink(t: nh.Tone) -> u32 { match t { .Plain => TEXT, .Good => OK, .Bad => WARN, .Alert => DANGER | BOLD, .Speech => LINK, .Dim => QUIET } }
+
+fn App.draw_play(mut a: App, mut g: Grid) {
+    let side: i64 = if a.w >= 110 && a.h >= 24 { min(a.w - 81, 40) } else { 0 }
+    let mw = a.w - side
+    let bar: i64 = if a.touch { if a.h >= 36 && a.w < 70 { 6 } else if a.h >= 14 { 3 } else { 0 } } else if a.h >= 20 { 1 } else { 0 }
+    let status: i64 = if side > 0 { 0 } else if a.w >= 74 { 2 } else { 3 }
+    let log = clamp(a.h - nh.ROWNO - status - bar - 1, if a.h >= 24 { 2 } else { 1 }, 7)
+    let line: i64 = 1    // what is under the pointer
+    let room = a.h - log - status - bar - line
+    // The map, centred on the hero when it does not fit.
+    let vw = min(mw, nh.COLNO - 1)
+    let vh = min(room, nh.ROWNO)
+    let (hx, hy) = (a.focus().x, a.focus().y)
+    a.vw = vw
+    a.vh = vh
+    a.vx = clamp(hx - vw / 2, 1, max(nh.COLNO - vw, 1))
+    a.vy = clamp(hy - vh / 2, 0, max(nh.ROWNO - vh, 0))
+    a.mx = max((mw - vw) / 2, 0)
+    a.my = log + max((room - vh) / 2, 0)
+    a.draw_log(mut g, 0, mw, log)
+    a.draw_map(mut g)
+    let y = log + room
+    a.draw_line(mut g, y, mw)
+    if status > 0 { a.draw_status(mut g, y + 1, mw, status) }
+    if side > 0 { a.draw_side(mut g, mw, side) }
+    if bar > 0 { a.draw_bar(mut g, a.h - bar, a.w - (if side > 0 { side } else { 0 }), bar) }
+}
+fn App.focus(a: App) -> nh.Pos { if a.s.ask is .Some(q) { if q is .Where { .. } { return a.cursor } }; nh.Pos { x: a.s.now.u.x, y: a.s.now.u.y } }
+
+/// The newest messages, those of the last command bright.
+fn App.draw_log(a: App, mut g: Grid, x: i64, w: i64, h: i64) {
+    let m = a.s.now.msgs
+    let v: Vec<(str, u32)> = []
+    let i = m.len()
+    while i > 0 && v.len().to_i64() < h {
+        i -= 1
+        let q = m[i]
+        let fresh = a.fresh(i)
+        let t = wrap("${q.text}${if q.count > 1 { " (x${q.count})" } else { "" }}", w - 2)
+        let j = t.len()
+        while j > 0 { j -= 1; v.push((t[j].clone(), if fresh { tone_ink(q.tone) } else { FAINT })) }
+    }
+    // Short messages of one command share a line when space is tight.
+    let y = h - 1
+    for (t, c) in v { if y < 0 { break }; let _ = g.put(x + 1, y, t, c, 0, w - 2); y -= 1 }
+    let more: i64 = 0
+    for z in 0..i { if a.fresh(z) { more += 1 } }
+    if more > 0 { let s = " +$more earlier "; let _ = g.put(x + w - width(s), 0, s, TEXT, DEEP, 20); g.hit(x + w - width(s), 0, width(s), 1, .Op(nh.OP_LOG)) }
+    g.hit(x, 0, w, h, .Op(nh.OP_LOG))
+    if more > 0 { let s = " +$more earlier "; g.hit(x + w - width(s), 0, width(s), 1, .Op(nh.OP_LOG)) }
+}
+fn App.draw_map(a: App, mut g: Grid) {
+    let q = a.s.now
+    if q.screen.len() == 0 { return }
+    g.hit(a.mx, a.my, a.vw, a.vh, .Map)
+    let warm: Vec<bool> = Vec.filled<bool>((nh.COLNO * nh.ROWNO).to_u64(), false)
+    for p in q.trail { if nh.isok(p.x, p.y) { warm[nh.tix(p.x, p.y)] = true } }
+    for j in 0..a.vh { for i in 0..a.vw {
+        let (x, y) = (i + a.vx, j + a.vy)
+        if !nh.isok(x, y) { continue }
+        let w = q.screen[nh.tix(x, y)]
+        let kd = nh.gkind(w)
+        let (ch, fg) = look_of(q, w)
+        let bg = BASE
+        let lit = q.cansee(x, y) || kd == nh.G_SENSED || kd == nh.G_WARN || q.u.swallowed
+        if !lit && kd != nh.G_HERO { fg = mix(fg & 0xFFFFFF, BASE, 55) }
+        match kd {
+            nh.G_HERO => { bg = 0x8E2327; fg = HUES[15] | BOLD; if q.poly() { let t = nh.mt(q.form()); ch = data.MCLASSES[t.sym.to_u64()].ch.to_u32() } }
+            nh.G_PET => bg = 0x173521,
+            nh.G_PEACE => bg = 0x38301A,
+            nh.G_SENSED => bg = 0x222B45,
+            nh.G_MON => fg |= BOLD,
+            nh.G_STATUE => bg = 0x2A2427,
+            _ => if warm[nh.tix(x, y)] { bg = 0x1E1216 },
+        }
+        if a.hover.x == x && a.hover.y == y && a.panels.len() == 0 { bg = SELECTED }
+        g.set(a.mx + i, a.my + j, ch, fg, bg)
+    } }
+}
+/// One line on what the pointer rests on, or a hint.
+fn App.draw_line(a: App, mut g: Grid, y: i64, w: i64) {
+    let q = a.s.now
+    let t: str = ""
+    let c = QUIET
+    if a.count > 0 { t = "Repeat ${a.count} times: now a command"; c = WARN }
+    else if a.hover.x >= 0 && a.panels.len() == 0 && nh.isok(a.hover.x, a.hover.y) { let s = q.describe(a.hover.x, a.hover.y); if s != "somewhere you haven't seen" && s != "dark" { t = nh.cap(s) } }
+    else if a.note.len() > 0 { t = a.note.clone(); c = WARN }
+    let _ = g.put(1, y, t, c, 0, w - 2)
+}
+
+// ---- how the hero is --------------------------------------------------------------------
+
+/// The things worth worrying about, with how bad they are.
+fn troubles(g: nh.Game) -> Vec<(str, u32)> {
+    let v: Vec<(str, u32)> = []
+    let bad = 0xFF7A70u32
+    if g.timeout(k.STONED) > 0 { v.push(("Turning to stone", bad)) }
+    if g.timeout(k.SLIMED) > 0 { v.push(("Turning to slime", bad)) }
+    if g.timeout(k.STRANGLED) > 0 { v.push(("Strangled", bad)) }
+    if g.timeout(k.SICK) > 0 { v.push((if g.u.sickfood { "Food poisoning" } else { "Deadly illness" }, bad)) }
+    let h = g.u.hstate
+    if h == 0 { v.push(("Satiated", WARN)) } else if h == 2 { v.push(("Hungry", WARN)) } else if h == 3 { v.push(("Weak with hunger", bad)) } else if h >= 4 { v.push(("Fainting", bad)) }
+    let b = g.burden()
+    if b > 0 { v.push((if b == 1 { "Burdened" } else if b == 2 { "Stressed" } else if b == 3 { "Strained" } else if b == 4 { "Overtaxed" } else { "Overloaded" }, if b == 1 { WARN } else { bad })) }
+    if g.blind() { v.push(("Blind", WARN)) }
+    if g.deaf() { v.push(("Deaf", WARN)) }
+    if g.stunned() { v.push(("Stunned", bad)) }
+    if g.confused() { v.push(("Confused", WARN)) }
+    if g.hallu() { v.push(("Hallucinating", HUES[13])) }
+    if g.u.swallowed { v.push(("Swallowed", bad)) } else if g.u.stuck != 0 { v.push(("Held", WARN)) }
+    if g.u.trap > 0 { v.push((if g.u.traptype == k.TT_PIT { "In a pit" } else if g.u.traptype == k.TT_WEB { "In a web" } else if g.u.traptype == k.TT_LAVA { "Sinking in lava" } else { "Trapped" }, WARN)) }
+    if g.timeout(k.WOUNDED_LEGS) > 0 { v.push(("Wounded legs", WARN)) }
+    if g.levitating() { v.push(("Levitating", LINK)) } else if g.flying() { v.push(("Flying", LINK)) }
+    if g.u.steed != 0 { v.push(("Riding", LINK)) }
+    if g.u.lycan >= 0 { v.push(("Lycanthropy", WARN)) }
+    if g.u.underwater { v.push(("Under water", LINK)) }
+    if g.poly() { v.push(("A ${nh.mname(g.form())}", LINK)) }
+    if g.u.umconf > 0 { v.push(("Confusing touch", OK)) }
+    v
+}
+fn hp_color(now: i64, most: i64) -> u32 { if now * 7 <= most || now <= 5 { 0xF0453F } else if now * 3 <= most { 0xE07A3A } else if now * 3 <= most * 2 { 0xD8B04A } else { 0x5FAE72 } }
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn strength(n: i64) -> str { if n <= 18 { "$n" } else if n <= 117 { "18/${two(n - 18)}" } else if n == 118 { "18/**" } else { "${n - 100}" } }
+fn App.stats(a: App) -> str { let g = a.s.now; "St ${strength(g.acurr(k.A_STR))}  Dx ${g.acurr(k.A_DEX)}  Co ${g.acurr(k.A_CON)}  In ${g.acurr(k.A_INT)}  Wi ${g.acurr(k.A_WIS)}  Ch ${g.acurr(k.A_CHA)}" }
+fn chips(mut g: Grid, x: i64, y: i64, w: i64, rows: i64, v: Vec<(str, u32)>) -> i64 {
+    let (at, yy) = (x, y)
+    for (s, c) in v {
+        let n = width(s) + 2
+        if at + n > x + w && at > x { at = x; yy += 1 }
+        if yy >= y + rows { return yy }
+        at = g.put(at, yy, " $s ", BASE | BOLD, c & 0xFFFFFF, n) + 1
+    }
+    yy
+}
+fn App.draw_status(a: App, mut g: Grid, y: i64, w: i64, rows: i64) {
+    let q = a.s.now
+    for j in 0..rows { g.fill(0, y + j, w, 1, RAISED) }
+    let (hp, mx) = (q.hp_now(), q.hp_max())
+    let bw: i64 = if w >= 90 { 18 } else if w >= 60 { 12 } else { 8 }
+    let x = g.put(1, y, "HP ", QUIET, RAISED, 3)
+    g.bar(x, y, bw, hp, mx, hp_color(hp, mx))
+    x = g.put(x + bw + 1, y, "$hp/$mx", hp_color(hp, mx) | BOLD, RAISED, 12) + 2
+    x = g.put(x, y, "Pw ", QUIET, RAISED, 3)
+    g.bar(x, y, bw / 2, q.u.en, q.u.enmax, 0x5C7FCB)
+    x = g.put(x + bw / 2 + 1, y, "${q.u.en}/${q.u.enmax}", LINK, RAISED, 12) + 2
+    x = g.put(x, y, "AC ${q.u.ac}  Lv ${q.u.level}", TEXT, RAISED, 16) + 2
+    let place = "${nh.cap(nh.depth_word(q.depth()))}  $$${q.gold()}  T${q.moves}"
+    if rows == 2 {
+        let _ = g.put(x, y, place, TEXT, RAISED, w - x)
+        let e = g.put(1, y + 1, "${q.u.name} the ${q.rank()}", RED | BOLD, RAISED, w / 3) + 2
+        let s = a.stats()
+        let z = if e + width(s) + 12 < w { g.put(e, y + 1, s, QUIET, RAISED, w - e) + 2 } else { e }
+        let _ = chips(mut g, z, y + 1, w - z, 1, troubles(q))
+    } else {
+        let _ = g.put(1, y + 1, "$place", TEXT, RAISED, w - 2)
+        let e = 1 + width(place) + 2
+        let _ = g.put(e, y + 1, "St ${strength(q.acurr(k.A_STR))} Dx ${q.acurr(k.A_DEX)} Co ${q.acurr(k.A_CON)}", QUIET, RAISED, w - e)
+        let v = troubles(q)
+        if v.len() == 0 { let _ = g.put(1, y + 2, "${q.u.name} the ${q.rank()}", RED | BOLD, RAISED, w - 2); } else { let _ = chips(mut g, 1, y + 2, w - 2, 1, v); }
+    }
+}
+/// The column beside a wide map: the hero, who is near, and what lies here.
+fn App.draw_side(a: App, mut g: Grid, x0: i64, w: i64) {
+    let q = a.s.now
+    g.fill(x0, 0, w, a.h, RAISED)
+    for j in 0..a.h { g.set(x0, j, 0x2502, LINE, RAISED) }
+    let x = x0 + 2
+    let iw = w - 3
+    let y: i64 = 1
+    let _ = g.put(x, y, q.u.name, TEXT | BOLD, 0, iw)
+    y += 1
+    let _ = g.put(x, y, "the ${q.rank()}", RED | BOLD, 0, iw)
+    y += 1
+    let _ = g.put(x, y, "${nh.align_word(q.u.align)} ${q.race().adj} ${q.role_name()}", QUIET, 0, iw)
+    y += 2
+    let (hp, mx) = (q.hp_now(), q.hp_max())
+    let bw = iw - 15
+    let _ = g.put(x, y, "HP", QUIET, 0, 3)
+    g.bar(x + 3, y, bw, hp, mx, hp_color(hp, mx))
+    let _ = g.put(x + 4 + bw, y, "$hp/$mx", hp_color(hp, mx) | BOLD, 0, 11)
+    y += 1
+    let _ = g.put(x, y, "Pw", QUIET, 0, 3)
+    g.bar(x + 3, y, bw, q.u.en, q.u.enmax, 0x5C7FCB)
+    let _ = g.put(x + 4 + bw, y, "${q.u.en}/${q.u.enmax}", LINK, 0, 11)
+    y += 1
+    let _ = g.put(x, y, "XP", QUIET, 0, 3)
+    let from = nh.exp_needed(q.u.level - 1)
+    g.bar(x + 3, y, bw, q.u.exp - from, nh.exp_needed(q.u.level) - from, 0x9C6AB0)
+    let _ = g.put(x + 4 + bw, y, "level ${q.u.level}", TEXT, 0, 11)
+    y += 2
+    let v: Vec<(str, str)> = [("St", strength(q.acurr(k.A_STR))), ("Dx", "${q.acurr(k.A_DEX)}"), ("Co", "${q.acurr(k.A_CON)}"), ("In", "${q.acurr(k.A_INT)}"), ("Wi", "${q.acurr(k.A_WIS)}"), ("Ch", "${q.acurr(k.A_CHA)}")]
+    for i in 0..6u64 { let (n, s) = v[i].clone(); let c = i.to_i64() % 3; let cx = x + c * (iw / 3); let e = g.put(cx, y + i.to_i64() / 3, "$n ", QUIET, 0, 3); let _ = g.put(e, y + i.to_i64() / 3, s, TEXT, 0, 6); }
+    y += 3
+    let pairs: Vec<(str, str)> = [("Armor", "${q.u.ac}"), ("Gold", "${q.gold()}"), ("Turn", "${q.moves}"), if q.depth() < 0 { ("Plane", nh.plane_name(q.depth())) } else { ("Depth", "${q.depth()}") }]
+    for i in 0..4u64 { let (n, s) = pairs[i].clone(); let c = i.to_i64() % 2; let cx = x + c * (iw / 2); let e = g.put(cx, y + i.to_i64() / 2, "$n ", QUIET, 0, 6); let _ = g.put(e, y + i.to_i64() / 2, s, TEXT, 0, 9); }
+    y += 2
+    let _ = g.put(x, y, q.dgn[q.lvl.id.dnum.to_u64()].name, FAINT, 0, iw)
+    y += 2
+    let t = troubles(q)
+    if t.len() > 0 { y = chips(mut g, x, y, iw, 4, t) + 2 }
+    // Who is in view, nearest first.
+    let near: Vec<(i64, u64)> = []
+    for i in 0..q.lvl.mons.len() { if q.lvl.mons[i].hp > 0 && q.lvl.mons[i].id != q.u.steed && !q.lvl.mons[i].hidden && q.lvl.mons[i].ap == 0 && (q.sees_mon(i) || q.senses_mon(i)) { near.push((q.udist(q.lvl.mons[i].x, q.lvl.mons[i].y), i)) } }
+    near.sort_by({ p, r => let (d, _) = p; let (e, _) = r; if d < e { std.Ordering.Less } else if d > e { std.Ordering.Greater } else { std.Ordering.Equal } })
+    if near.len() > 0 && y < a.h - 3 {
+        let _ = g.put(x, y, "In view", RED, 0, iw)
+        y += 1
+        for (_, i) in near {
+            if y >= a.h - 4 { break }
+            let m = q.lvl.mons[i]
+            let (ch, fg) = look_of(q, nh.glyph(nh.G_MON, m.num))
+            g.set(x, y, if q.hallu() { 63 } else { ch }, fg | BOLD, if m.tame > 0 { 0x173521 } else if m.peaceful { 0x38301A } else { RAISED })
+            let s = q.a_mon(i)
+            let bare: str = if s.starts_with("a ") { let r: view str = s[2..]; r.to_owned() } else if s.starts_with("an ") { let r: view str = s[3..]; r.to_owned() } else { s }
+            let e = g.put(x + 2, y, bare, if m.tame > 0 { OK } else if m.peaceful { WARN } else { TEXT }, 0, iw - 2)
+            if m.sleeping && q.sees_mon(i) { let _ = g.put(e + 1, y, "asleep", FAINT, 0, iw - (e + 1 - x)); } else if m.flee && m.tame == 0 { let _ = g.put(e + 1, y, "fleeing", FAINT, 0, iw - (e + 1 - x)); }
+            y += 1
+        }
+        y += 1
+    }
+    let here = q.objs_at(q.u.x, q.u.y)
+    if here.len() > 0 && y < a.h - 2 {
+        let _ = g.put(x, y, "Here", RED, 0, iw)
+        y += 1
+        for j in here { if y >= a.h - 1 { break }; let (ch, fg) = look_of(q, nh.obj_glyph(q.lvl.objs[j])); g.set(x, y, ch, fg, RAISED); let _ = g.put(x + 2, y, q.doname(q.lvl.objs[j]), TEXT, 0, iw - 2); y += 1 }
+        y += 1
+    }
+    if y < a.h - 4 {
+        let _ = g.put(x, y, "In use", RED, 0, iw)
+        y += 1
+        for o in q.inv { if o.worn != 0 && y < a.h - 1 { let c: str = ""; c.push_byte(o.let_); let _ = g.put(x, y, c, QUIET, 0, 1); let _ = g.put(x + 2, y, q.xname(o), QUIET, 0, iw - 2); y += 1 } }
+    }
+}
+/// The buttons along the bottom: what makes sense here comes first.
+fn App.draw_bar(a: App, mut g: Grid, y: i64, w: i64, h: i64) {
+    let q = a.s.now
+    let v: Vec<(str, str, i64)> = []
+    let (ux, uy) = (q.u.x, q.u.y)
+    if q.objs_at(ux, uy).len() > 0 && !q.costly(ux, uy) || q.objs_at(ux, uy).len() > 0 { v.push((",", "Pick up", nh.OP_PICKUP)) }
+    if q.stair_at(ux, uy) is .Some(s) { if s.up { v.push(("<", "Up", nh.OP_UP)) } else { v.push((">", "Down", nh.OP_DOWN)) } }
+    if q.u.shop >= 0 { v.push(("p", "Pay", nh.OP_PAY)) }
+    if q.typ(ux, uy) == k.ALTAR { v.push(("M-o", "Offer", nh.OP_OFFER)) }
+    v.push(("i", "Bag", nh.OP_BAG))
+    v.push(("Tab", "Explore", nh.OP_EXPLORE))
+    v.push(("Z", "Rest", nh.OP_REST))
+    v.push(("s", "Search", nh.OP_SEARCH))
+    v.push(("f", "Fire", nh.OP_FIRE))
+    if q.u.spells.len() > 0 { v.push(("+", "Cast", nh.OP_CAST)) }
+    v.push((";", "Look", nh.OP_FARLOOK))
+    v.push(("#", "More", nh.OP_PALETTE))
+    v.push(("?", "Help", nh.OP_HELP))
+    v.push(("O", "Options", nh.OP_OPTIONS))
+    v.push(("S", "Save", nh.OP_SAVE))
+    g.fill(0, y, w, h, OVERLAY)
+    if a.touch {
+        // Buttons a finger can hit, three lines high; the last place is kept for everything else.
+        let last = y + h - 3
+        let (x, yy): (i64, i64) = (1, y)
+        for (_, name, op) in v {
+            if op == nh.OP_PALETTE { continue }
+            let n = width(name) + 2
+            if x + n > w - (if yy == last { 8 } else { 1 }) { if yy == last { break }; yy += 3; x = 1 }
+            button(mut g, x, yy, name, op)
+            x += n + 1
+        }
+        button(mut g, w - 7, last, "More", nh.OP_PALETTE)
+        return
+    }
+    let x: i64 = 1
+    for (key, name, op) in v {
+        let n = width(name) + width(key) + 3
+        if x + n > w { continue }
+        let z = g.put(x, y, "$key ", RED | BOLD, OVERLAY, 6)
+        let e = g.put(z, y, name, QUIET, OVERLAY, 12)
+        g.hit(x, y, e - x + 1, h, .Op(op))
+        x = e + 2
+    }
+}
+fn button(mut g: Grid, x: i64, y: i64, name: str, op: i64) {
+    let n = width(name) + 2
+    g.fill(x, y, n, 3, 0x33181C)
+    // A dark line between rows of buttons.
+    for i in 0..n { g.set(x + i, y + 2, 0x2581, OVERLAY, 0x33181C) }
+    let _ = g.put(x + 1, y + 1, name, TEXT | BOLD, 0, n)
+    g.hit(x, y, n + 1, 3, .Op(op))
+}
+/// The newest messages as plain text, for screen readers.
+pub fn App.spoken(a: App) -> str {
+    let s: str = ""
+    if a.page == .Play { for i in 0..a.s.now.msgs.len() { if a.fresh(i) { s.push(a.s.now.msgs[i].text); s.push(" ") } }; if a.s.ask is .Some(q) { match q { .Yn { prompt, .. } | .Text { prompt, .. } | .Where { prompt } => s.push(prompt), .Dir { prompt, .. } => s.push(prompt), .Item { prompt, .. } => s.push(prompt), .Menu { title, .. } => s.push(title), .Page { title, text } => { s.push(title); s.push(". "); s.push(text) } } } }
+    if a.panels.len() > 0 { let p = a.panels[a.panels.len() - 1]; if p.kind == P_READ { s.push(p.title); s.push(". "); s.push(p.text) } }
+    s
+}

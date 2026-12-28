@@ -1,0 +1,9 @@
+/// `face`: everything the player sees and touches, drawn as a grid of colored characters. The web
+/// page and the terminal program show the same grid and pass it the same keys and clicks.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+Package {
+    name: "face"
+    src: "."
+    deps: [Dep { name: "nh", source: .Workspace, caps: [] }]
+    caps: []
+}

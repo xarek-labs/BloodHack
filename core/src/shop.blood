@@ -1,0 +1,600 @@
+/// Shops and their keepers. After NetHack's shk.c; a modified version, 2026-12-28; see LICENSE.
+/// What the hero owes is worked out from the unpaid things in the pack, so there is no
+/// separate list to keep in step; `Shk.bill` holds only what has already been used up.
+namespace nh
+
+/// The room number of the shop a square belongs to, its doorway included; -1 for none.
+pub fn Game.shop_at(g: Game, x: i64, y: i64) -> i64 {
+    if !g.lvl.has_shop || !isok(x, y) { return - 1 }
+    let r = g.inside(x, y)
+    if r >= 0 { if g.lvl.rooms[r.to_u64()].rtype >= k.SHOPBASE { return r }; return - 1 }
+    for d in g.lvl.doors { if d.x == x && d.y == y && d.room >= 0 && d.room < g.lvl.rooms.len().to_i64() && g.lvl.rooms[d.room.to_u64()].rtype >= k.SHOPBASE { return d.room } }
+    return - 1
+}
+/// The keeper of a shop, if one is there minding it.
+pub fn Game.keeper(g: Game, room: i64) -> Option<u64> {
+    if room < 0 { return .None }
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 { if g.lvl.mons[i].shk is .Some(s) { if s.room == room && s.at == g.lvl.id && g.shop_at(g.lvl.mons[i].x, g.lvl.mons[i].y) == room { return .Some(i) } } } }
+    .None
+}
+/// A square where taking things costs money: inside a tended shop, past the keeper's own spot.
+pub fn Game.costly(g: Game, x: i64, y: i64) -> bool {
+    let r = g.shop_at(x, y)
+    if r < 0 || g.inside(x, y) != r { return false }
+    let Some(i) = g.keeper(r) else { return false }
+    if g.lvl.mons[i].shk is .Some(s) { !(s.pos.x == x && s.pos.y == y) } else { false }
+}
+pub fn Game.in_shop(g: Game, x: i64, y: i64) -> bool { g.costly(x, y) }
+pub fn Game.shop_door_at(g: Game, x: i64, y: i64) -> bool { let r = g.shop_at(x, y); r >= 0 && g.inside(x, y) != r }
+fn Game.shk_name(g: Game, i: u64) -> str { if g.lvl.mons[i].shk is .Some(s) { if s.name.len() > 0 && !g.hallu() { return s.name.clone() } }; g.mon_nam(i) }
+fn Game.Shk_name(g: Game, i: u64) -> str { cap(g.shk_name(i)) }
+fn Game.shk_of(g: Game, i: u64) -> Shk { if g.lvl.mons[i].shk is .Some(s) { s.clone() } else { Shk {} } }
+/// Coins a monster is carrying, and moving them about.
+pub fn Game.purse(g: Game, i: u64) -> i64 { let n: i64 = 0; for o in g.lvl.mons[i].inv { if o.cls == k.COIN_CLASS { n += o.quan } }; n }
+pub fn Game.pay_from(mut g: Game, i: u64, n0: i64) -> i64 {
+    let n = n0
+    let got: i64 = 0
+    for j in 0..g.lvl.mons[i].inv.len() { if n > 0 && g.lvl.mons[i].inv[j].cls == k.COIN_CLASS { let q = min(n, g.lvl.mons[i].inv[j].quan); g.lvl.mons[i].inv[j].quan -= q; n -= q; got += q } }
+    let keep: Vec<Obj> = []
+    for j in 0..g.lvl.mons[i].inv.len() { let o = std.mem.replace(mut g.lvl.mons[i].inv[j], Obj {}); if o.cls != k.COIN_CLASS || o.quan > 0 { keep.push(move o) } }
+    g.lvl.mons[i].inv = move keep
+    if got > 0 { g.give_gold(got) }
+    got
+}
+pub fn Game.pay_to(mut g: Game, i: u64, n: i64) { if n <= 0 { return }; let q = g.take_gold(n); let m = std.mem.replace(mut g.lvl.mons[i], Mon {}); g.mon_gold(mut m, q); g.lvl.mons[i] = move m }
+
+// ---- prices -----------------------------------------------------------------------------
+
+fn Game.base_price(g: Game, o: Obj, buying: bool) -> i64 {
+    let t = o.t().cost
+    if o.art > 0 { t = arti(o.art).cost; if buying { t /= 4 } }
+    match o.cls {
+        k.FOOD_CLASS => {
+            if o.mnum >= 0 && (o.otyp == k.TIN || o.otyp == k.EGG || o.otyp == k.CORPSE) && g.power_food(o.mnum) { t += if o.otyp == k.TIN { mt(o.mnum).lvl * 10 } else { mt(o.mnum).lvl * 5 } }
+            if g.u.hstate >= 2 && !buying { t *= g.u.hstate }
+            if o.eaten > 0 { t = 0 }
+        }
+        k.WAND_CLASS => if o.spe == - 1 { t = 0 },
+        k.POTION_CLASS => if o.otyp == k.POT_WATER && !o.blessed && !o.cursed { t = 0 },
+        k.ARMOR_CLASS | k.WEAPON_CLASS => if o.spe > 0 { t += 10 * o.spe },
+        k.TOOL_CLASS => if o.is_candle() && o.age < 20 * o.t().cost { t /= 2 },
+        _ => (),
+    }
+    t
+}
+fn Game.power_food(g: Game, m: i64) -> bool { let _ = g; mt(m).conv != 0 }
+fn Game.looks_rich(g: Game) -> bool { g.worn_type(k.W_ARMH) == k.DUNCE_CAP || g.is_role(k.PM_TOURIST) && g.u.level < 15 || g.wears(k.W_ARMU) && !g.wears(k.W_ARM) && !g.wears(k.W_ARMC) }
+/// What a shop asks for one of these.
+pub fn Game.cost_of(g: Game, o: Obj) -> i64 {
+    let t = g.base_price(o, false)
+    if t == 0 { t = 5 }
+    let (m, d) = (1i64, 1i64)
+    if !o.dknown || !g.knows(o.otyp) {
+        if o.cls == k.GEM_CLASS && o.t().mat == k.GLASS {
+            let real: Vec<i64> = [k.DIAMOND, k.SAPPHIRE, k.RUBY, k.AMBER, k.JACINTH, k.CITRINE, k.BLACK_OPAL, k.EMERALD, k.AMETHYST]
+            t = ot(real[(o.otyp % 9).to_u64()]).cost
+        } else if o.id % 4 == 0 { m *= 4; d *= 3 }
+    }
+    if g.looks_rich() { m *= 4; d *= 3 }
+    let c = g.acurr(k.A_CHA)
+    if c > 18 { d *= 2 } else if c == 18 { m *= 2; d *= 3 } else if c >= 16 { m *= 3; d *= 4 } else if c <= 5 { m *= 2 } else if c <= 7 { m *= 3; d *= 2 } else if c <= 10 { m *= 4; d *= 3 }
+    t = (t * m * 10 / d + 5) / 10
+    t = max(t, 1)
+    if o.art > 0 { t *= 4 }
+    if g.keeper(g.shop_at(g.u.x, g.u.y)) is .Some(i) { if g.shk_of(i).surcharge { t += (t + 2) / 3 } }
+    t
+}
+/// What a shop pays for a whole stack.
+fn Game.offer_for(g: Game, o: Obj, i: u64) -> i64 {
+    let t = o.quan * g.base_price(o, true)
+    let (m, d) = (1i64, if g.looks_rich() { 3i64 } else { 2 })
+    let id = g.lvl.mons[i].id
+    if !o.dknown || !g.knows(o.otyp) {
+        if o.cls == k.GEM_CLASS { if o.t().mat == k.GEMSTONE || o.t().mat == k.GLASS { t = ((o.otyp - k.FIRST_REAL_GEM) % (6 - id % 3) + 3) * o.quan; d = 1 } } else if t > 1 && id % 4 == 0 { m = 3; d *= 4 }
+    }
+    if t >= 1 { max((t * m * 10 / d + 5) / 10, 1) } else { 0 }
+}
+/// Puts price tags on what lies in shops, for the player to see.
+pub fn Game.price_shop(mut g: Game) {
+    if !g.lvl.has_shop { return }
+    for j in 0..g.lvl.objs.len() { let o = g.lvl.objs[j].clone(); let p = if !o.nocharge && o.cls != k.COIN_CLASS && g.costly(o.x, o.y) { g.cost_of(o) } else { 0 }; g.lvl.objs[j].price = p }
+}
+
+// ---- owing ------------------------------------------------------------------------------
+
+fn unpaid_in(v: Vec<Obj>) -> i64 { let n: i64 = 0; for o in v { if o.unpaid { n += o.price * o.quan }; if o.contents.len() > 0 { n += unpaid_in(o.contents) } }; n }
+fn clear_in(mut v: Vec<Obj>) { for i in 0..v.len() { if v[i].unpaid { v[i].unpaid = false; v[i].price = 0 }; if v[i].contents.len() > 0 { let c = std.mem.replace(mut v[i].contents, []); clear_in(mut c); v[i].contents = move c } } }
+/// Everything the hero owes a keeper.
+pub fn Game.owed(g: Game, i: u64) -> i64 { let s = g.shk_of(i); let n = s.debit; for b in s.bill { n += b.price * b.quan }; if g.shop_at(g.u.x, g.u.y) == s.room || g.u.shop == s.room || s.following { n += unpaid_in(g.inv) }; n }
+fn Game.clear_bill(mut g: Game, i: u64) { clear_in(mut g.inv); let s = g.shk_of(i); s.bill = []; s.debit = 0; s.credit = 0; s.loan = 0; g.lvl.mons[i].shk = .Some(move s) }
+/// Lets credit cover part of a sum; returns what is left to pay.
+fn Game.use_credit(mut g: Game, i: u64, n: i64) -> i64 {
+    let s = g.shk_of(i)
+    if s.credit <= 0 { return n }
+    if s.credit >= n { g.good("The price is deducted from your credit."); s.credit -= n; g.lvl.mons[i].shk = .Some(move s); return 0 }
+    g.good("The price is partially covered by your credit.")
+    let left = n - s.credit
+    s.credit = 0
+    g.lvl.mons[i].shk = .Some(move s)
+    left
+}
+fn Game.add_debit(mut g: Game, i: u64, n0: i64, what: str) {
+    let n = g.use_credit(i, n0)
+    if n <= 0 { return }
+    let s = g.shk_of(i)
+    if s.angry { s.robbed += n } else { s.debit += n }
+    g.lvl.mons[i].shk = .Some(move s)
+    g.bad("You owe ${g.shk_name(i)} $n zorkmid${if n == 1 { "" } else { "s" }}${if what.len() > 0 { " for $what" } else { "" }}!")
+}
+fn Game.calm(g: Game, i: u64) -> bool { g.lvl.mons[i].can_move() && !g.deaf() }
+/// Picking something up in a shop. Always succeeds.
+pub fn Game.shop_pickup(mut g: Game, mut o: Obj) -> bool fails { Stop } {
+    let (x, y) = (g.u.x, g.u.y)
+    if !g.costly(x, y) { o.nocharge = false; if !o.unpaid { o.price = 0 }; return true }
+    let Some(i) = g.keeper(g.shop_at(x, y)) else { return true }
+    if o.cls == k.COIN_CLASS { let n = o.quan; if g.gold() >= 0 { g.add_debit(i, n, "the gold you picked up"); let s = g.shk_of(i); s.loan += n; g.lvl.mons[i].shk = .Some(move s) }; return true }
+    if o.nocharge { o.nocharge = false; o.price = 0; return true }
+    if o.unpaid { return true }
+    o.unpaid = true
+    o.price = g.cost_of(o)
+    let more: i64 = 0
+    for j in 0..o.contents.len() { if !o.contents[j].nocharge && o.contents[j].cls != k.COIN_CLASS { o.contents[j].unpaid = true; let c = o.contents[j].clone(); o.contents[j].price = g.cost_of(c); more += o.contents[j].price * o.contents[j].quan } }
+    let p = o.price * o.quan + more
+    let s = g.shk_of(i)
+    if s.angry || !g.calm(i) { g.pline("The list price of ${g.xname(o)} is $p zorkmid${if p == 1 { "" } else { "s" }}.") }
+    else {
+        let who: str = match g.rn2(4) { 0 => "good ${if g.u.female { "lady" } else { "sir" }}", 1 => "most gracious ${if g.u.female { "lady" } else { "sir" }}", 2 => "esteemed ${if g.u.female { "lady" } else { "sir" }}", _ => "most renowned and sacred creature" }
+        g.verb("For you, $who; only $p for this ${if g.one(5) { ["superb", "fine", "excellent", "gorgeous", "one of a kind"][g.rn2(5).to_u64()] } else { "quality" }} ${g.xname(o)}.")
+    }
+    if o.is_pick() && !o.unpaid { g.verb("Get out of here with that pick!") }
+    true
+}
+/// Using up something unpaid: it stays on the bill.
+pub fn Game.bill_used(mut g: Game, i: u64, n: i64) { if g.inv[i].unpaid { let o = g.inv[i].clone(); g.bill_add(o, n) } }
+pub fn Game.bill_lost(mut g: Game, o: Obj) { if o.unpaid { g.bill_add(o, o.quan) } }
+fn Game.bill_add(mut g: Game, o: Obj, n: i64) {
+    let r = if g.u.shop >= 0 { g.u.shop } else { g.shop_at(g.u.x, g.u.y) }
+    let Some(i) = g.keeper(r) else { return }
+    let s = g.shk_of(i)
+    s.bill.push(Bill { oid: o.id, price: o.price, quan: n, used: true, what: g.xname(o) })
+    for c in o.contents { if c.unpaid { s.bill.push(Bill { oid: c.id, price: c.price, quan: c.quan, used: true, what: g.xname(c) }) } }
+    g.lvl.mons[i].shk = .Some(move s)
+}
+/// Goods on a shop's floor used or destroyed by the hero.
+pub fn Game.floor_loss(mut g: Game, o: Obj, n: i64, x: i64, y: i64) {
+    if n <= 0 || o.nocharge || !g.costly(x, y) { return }
+    let Some(i) = g.keeper(g.shop_at(x, y)) else { return }
+    let p = if o.cls == k.COIN_CLASS { n } else { g.cost_of(o) * n }
+    if g.lvl.mons[i].peaceful { g.add_debit(i, p, if n == 1 { "it" } else { "them" }) } else { let s = g.shk_of(i); s.robbed += p; g.lvl.mons[i].shk = .Some(move s); g.alert("${g.Shk_name(i)} booms: \"${g.u.name}, you are a thief!\""); g.pursue(i) }
+}
+pub fn Game.shop_kicked(mut g: Game, o: Obj, x: i64, y: i64, fx: i64, fy: i64) { if g.costly(x, y) && g.shop_at(fx, fy) != g.shop_at(x, y) { g.floor_loss(o, o.quan, x, y) } }
+/// A charge for using something that hasn't been paid for.
+pub fn Game.usage(mut g: Game, j: u64, all: bool) {
+    let o = g.inv[j].clone()
+    if !o.unpaid || o.spe <= 0 && o.t().charged { return }
+    let Some(i) = g.keeper(g.shop_at(g.u.x, g.u.y)) else { return }
+    let t = g.cost_of(o)
+    let ty = o.otyp
+    if ty == k.MAGIC_LAMP { t = if all { t + t / 3 } else { ot(k.OIL_LAMP).cost } } else if ty == k.MAGIC_MARKER { t /= 2 } else if ty == k.BAG_OF_TRICKS || ty == k.HORN_OF_PLENTY { if !all { t /= 5 } }
+    else if ty == k.CRYSTAL_BALL || ty == k.OIL_LAMP || ty == k.BRASS_LANTERN || ty >= k.MAGIC_FLUTE && ty <= k.DRUM_OF_EARTHQUAKE || o.cls == k.WAND_CLASS { if o.spe > 1 { t /= 4 } }
+    else if o.cls == k.SPBOOK_CLASS { t -= t / 5 } else if ty == k.CAN_OF_GREASE || ty == k.TINNING_KIT || ty == k.EXPENSIVE_CAMERA { t /= 10 } else if ty == k.POT_OIL { t /= 5 }
+    if t <= 0 { return }
+    if g.calm(i) { g.verb(if o.cls == k.SPBOOK_CLASS { "This is no free library! You owe $t zorkmids." } else if ty == k.POT_OIL { "That will cost you $t zorkmids (Yendorian Fuel Tax)." } else { "Usage fee, $t zorkmids." }) }
+    let s = g.shk_of(i)
+    s.debit += t
+    g.lvl.mons[i].shk = .Some(move s)
+}
+
+/// Uses one charge, and pays for it when the thing is still the shop's.
+pub fn Game.spend(mut g: Game, i: u64) { g.usage(i, false); g.inv[i].spe -= 1 }
+
+// ---- selling ----------------------------------------------------------------------------
+
+fn sells(rt: i64, o: Obj) -> bool {
+    if rt == k.SHOPBASE { return true }
+    let t = data.SHOPS[(rt - k.SHOPBASE).to_u64()]
+    for (n, c) in t.items {
+        if n == 0 { continue }
+        if c < 0 && - c == o.otyp || c > 0 && c == o.cls { return true }
+        // Class 19 stands for "anything a vegetarian would eat".
+        if c == 19 && o.cls == k.FOOD_CLASS && o.otyp != k.TRIPE_RATION && o.t().mat != k.FLESH || c == 19 && o.cls == k.FOOD_CLASS && o.mnum >= 0 && (mt(o.mnum).sym == k.S_FUNGUS || mt(o.mnum).sym == k.S_JELLY || mt(o.mnum).sym == k.S_BLOB) { return true }
+    }
+    false
+}
+/// Setting something down in a shop, which may sell it.
+pub fn Game.shop_drop(mut g: Game, mut o: Obj) fails { Stop } {
+    let (x, y) = (g.u.x, g.u.y)
+    if !g.costly(x, y) { return }
+    let Some(i) = g.keeper(g.shop_at(x, y)) else { return }
+    if o.unpaid && o.cls != k.COIN_CLASS { o.unpaid = false; o.price = 0; for j in 0..o.contents.len() { o.contents[j].unpaid = false; o.contents[j].price = 0 }; return }
+    if !g.lvl.mons[i].can_move() { g.lvl.mons[i].sleeping = false; g.lvl.mons[i].frozen = 0; g.pline("${g.Shk_name(i)} wakes up.") }
+    let s = g.shk_of(i)
+    let ok = sells(s.shoptype, o)
+    let inside_: i64 = 0
+    for j in 0..o.contents.len() { if !o.contents[j].unpaid && sells(s.shoptype, o.contents[j]) && o.contents[j].cls != k.COIN_CLASS { let c = o.contents[j].clone(); inside_ += g.offer_for(c, i) } }
+    let price = if o.cls == k.COIN_CLASS || !ok { 0 } else { g.offer_for(o, i) }
+    let total = price + inside_
+    if s.angry { g.verb("Thank you, scum!"); return }
+    if s.robbed > 0 { let n = if o.cls == k.COIN_CLASS { o.quan } else { total }; if n > 0 { s.robbed = max(s.robbed - n, 0); g.lvl.mons[i].shk = .Some(move s); g.verb("Thank you for your contribution to restock this recently plundered shop.") }; return }
+    if o.cls == k.COIN_CLASS {
+        let n = o.quan
+        if s.debit >= n { s.debit -= n; s.loan = max(s.loan - n, 0); g.good("Your debt is ${if s.debit > 0 { "partially " } else { "" }}paid off.") }
+        else { let e = n - s.debit; if s.debit > 0 { g.good("Your debt is paid off.") }; s.debit = 0; s.loan = 0; let had = s.credit; s.credit += e; g.good(if had == 0 { "You have established $e zorkmid${if e == 1 { "" } else { "s" }} credit." } else { "$e added to your credit; total is now ${s.credit} zorkmids." }) }
+        g.lvl.mons[i].shk = .Some(move s)
+        // The money goes to the keeper, not to the floor.
+        let m = std.mem.replace(mut g.lvl.mons[i], Mon {})
+        g.mon_gold(mut m, n)
+        g.lvl.mons[i] = move m
+        o.quan = 0
+        return
+    }
+    if total <= 0 || o.eaten > 0 || o.cls == k.BALL_CLASS || o.cls == k.CHAIN_CLASS || o.is_candle() && o.age < 20 * o.t().cost { g.pline("${g.Shk_name(i)} seems uninterested."); o.nocharge = true; for j in 0..o.contents.len() { o.contents[j].nocharge = true }; return }
+    let cash = g.purse(i)
+    let name = g.xname(o)
+    if g.sell == 2 { o.nocharge = true; return }
+    if cash == 0 {
+        let cr = total * 9 / 10 + (if total <= 1 { 1 } else { 0 })
+        let c = if g.sell == 1 { 'y' } else { g.pline("${g.Shk_name(i)} cannot pay you at present."); g.yn("Will you accept $cr zorkmid${if cr == 1 { "" } else { "s" }} in credit for your $name?", "ynaq", 'n')? }
+        if c == 'a' { g.sell = 1 } else if c == 'q' { g.sell = 2 }
+        if c == 'y' || c == 'a' { let z = g.shk_of(i); z.credit += cr; g.lvl.mons[i].shk = .Some(move z); g.good("You trade your $name for $cr zorkmid${if cr == 1 { "" } else { "s" }} in credit.") } else { o.nocharge = true; for j in 0..o.contents.len() { o.contents[j].nocharge = true } }
+        return
+    }
+    let give = min(total, cash)
+    let c = if g.sell == 1 { 'y' } else { g.yn("${g.Shk_name(i)} offers${if give < total { " only" } else { "" }} $give gold piece${if give == 1 { "" } else { "s" }} for your $name${if inside_ > 0 { " and its contents" } else { "" }}. Sell ${if o.quan == 1 { "it" } else { "them" }}?", "ynaq", 'n')? }
+    if c == 'a' { g.sell = 1 } else if c == 'q' { g.sell = 2 }
+    if c == 'y' || c == 'a' { let _ = g.pay_from(i, give); g.good("You sell your $name for $give gold piece${if give == 1 { "" } else { "s" }}.") } else { o.nocharge = true; for j in 0..o.contents.len() { o.contents[j].nocharge = true } }
+}
+/// Something the hero threw lands somewhere.
+pub fn Game.shop_sees_drop(mut g: Game, mut o: Obj, x: i64, y: i64) {
+    if g.costly(x, y) { if o.unpaid { o.unpaid = false; o.price = 0 } else if o.cls != k.COIN_CLASS { o.nocharge = true }; return }
+    if o.unpaid { g.bill_lost(o); o.unpaid = false; o.price = 0 }
+}
+
+// ---- paying -----------------------------------------------------------------------------
+
+pub fn Game.pay(mut g: Game) fails { Stop } {
+    let who: Option<u64> = .None
+    let here = g.shop_at(g.u.x, g.u.y)
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 { if g.lvl.mons[i].shk is .Some(s) { if s.room == here || next2(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) { who = .Some(i) } } } }
+    let Some(i) = who else { g.pline("There appears to be no shopkeeper here to receive your payment."); return }
+    let s = g.shk_of(i)
+    let n = g.Shk_name(i)
+    if !g.lvl.mons[i].can_move() { g.pline("$n seems to be ${if g.lvl.mons[i].sleeping { "asleep" } else { "frozen" }}."); return }
+    let gold = g.gold()
+    if s.robbed > 0 || s.angry {
+        let want = max(s.robbed, if s.angry && s.robbed == 0 { 1000i64 } else { 0 })
+        if gold == 0 && s.credit == 0 { g.pline("You have no money."); return }
+        if s.robbed == 0 && !g.yes("$n is after blood, not money! Offer $want gold to calm ${his(g.lvl.mons[i])} anger?")? { return }
+        g.did_move = true
+        let q = min(want, gold)
+        g.pline("You give ${g.shk_name(i)} the $q gold pieces ${if s.robbed > 0 { "${he(g.lvl.mons[i])} asked for" } else { "as a peace offering" }}.")
+        g.pay_to(i, q)
+        if q < want / 5 || q < want && g.rn2(2) == 0 { g.pline("But ${g.shk_name(i)} is as angry as ever.") } else { g.make_happy(i) }
+        return
+    }
+    let total = g.owed(i)
+    if total == 0 { g.pline(if s.credit > 0 { "You do not owe ${g.shk_name(i)} anything. (You have ${s.credit} zorkmids of credit.)" } else { "You do not owe ${g.shk_name(i)} anything." }); if gold == 0 { g.pline("Moreover, you have no money.") }; return }
+    let l: Vec<Choice> = []
+    l.push(Choice { id: - 1, key: 'A', text: "Pay for everything: $total zorkmid${if total == 1 { "" } else { "s" }}" })
+    if s.debit > 0 { l.push(Choice { id: - 2, key: 'U', text: "Usage fees and debts: ${s.debit}" }) }
+    for b in s.bill { l.push(Choice { id: - 3, key: 0, text: "Used up: ${b.what}, ${b.price * b.quan}" }) }
+    for o in g.inv { if o.unpaid { let c = g.obj_choice(o); c.key = o.let_; l.push(move c) } else if unpaid_in(o.contents) > 0 { let c = g.obj_choice(o); c.text = "contents of ${c.text}: ${unpaid_in(o.contents)}"; l.push(move c) } }
+    let list = g.pick_many("You have $gold gold${if s.credit > 0 { " and ${s.credit} credit" } else { "" }}. Pay for what?", move l)?
+    if list.len() == 0 { return }
+    let all = false
+    for (id, _) in list { if id == - 1 { all = true } }
+    let bits: i64 = 0
+    // Debts and used-up goods come first.
+    if all || s.debit > 0 || s.bill.len() > 0 { bits = s.debit; for b in s.bill { bits += b.price * b.quan } }
+    if bits > 0 {
+        if bits > gold + s.credit { g.pline("But you don't have enough gold${if s.credit > 0 { " or credit" } else { "" }}."); return }
+        let q = g.use_credit(i, bits)
+        g.pay_to(i, q)
+        let z = g.shk_of(i)
+        z.debit = 0
+        z.loan = 0
+        z.bill = []
+        g.lvl.mons[i].shk = .Some(move z)
+        g.good("You pay your debt of $bits.")
+        g.did_move = true
+    }
+    let ids: Vec<i64> = []
+    if all { for o in g.inv { if o.unpaid || unpaid_in(o.contents) > 0 { ids.push(o.id) } } } else { for (id, _) in list { if id > 0 { ids.push(id) } } }
+    for id in ids {
+        let Some(j) = g.inv_by_id(id) else { continue }
+        let v = (if g.inv[j].unpaid { g.inv[j].price * g.inv[j].quan } else { 0 }) + unpaid_in(g.inv[j].contents)
+        if v > g.gold() + g.shk_of(i).credit { g.pline("You can't afford ${g.xname(g.inv[j])}."); continue }
+        let q = g.use_credit(i, v)
+        g.pay_to(i, q)
+        g.inv[j].unpaid = false
+        g.inv[j].price = 0
+        let c = std.mem.replace(mut g.inv[j].contents, [])
+        clear_in(mut c)
+        g.inv[j].contents = move c
+        g.good("You buy ${g.doname(g.inv[j])} for $v gold piece${if v == 1 { "" } else { "s" }}.")
+        g.did_move = true
+    }
+    if g.owed(i) == 0 && g.did_move { g.verb("Thank you for shopping in ${s_suffix(g.shk_name(i))} ${data.SHOPS[(s.shoptype - k.SHOPBASE).to_u64()].name}${if g.shk_of(i).surcharge { "." } else { "!" }}") }
+}
+
+// ---- trouble ----------------------------------------------------------------------------
+
+fn Game.rile(mut g: Game, i: u64) {
+    let s = g.shk_of(i)
+    s.angry = true
+    g.lvl.mons[i].peaceful = false
+    if !s.surcharge { s.surcharge = true; for j in 0..s.bill.len() { s.bill[j].price += (s.bill[j].price + 2) / 3 }; for j in 0..g.inv.len() { if g.inv[j].unpaid { g.inv[j].price += (g.inv[j].price + 2) / 3 } } }
+    g.lvl.mons[i].shk = .Some(move s)
+}
+fn Game.pursue(mut g: Game, i: u64) { g.rile(i); let s = g.shk_of(i); s.following = true; g.lvl.mons[i].shk = .Some(move s) }
+/// Called when the hero makes a shopkeeper angry.
+pub fn Game.shk_angry(mut g: Game, i: u64) {
+    let s = g.shk_of(i)
+    if s.bill.len() > 0 || s.debit > 0 || s.credit > 0 || unpaid_in(g.inv) > 0 { let n = max(g.owed(i) - s.credit, 0); g.clear_bill(i); let z = g.shk_of(i); z.robbed += n; g.lvl.mons[i].shk = .Some(move z) }
+    g.pursue(i)
+}
+pub fn Game.make_happy(mut g: Game, i: u64) {
+    let s = g.shk_of(i)
+    let was = s.angry
+    s.angry = false
+    s.following = false
+    s.robbed = 0
+    g.lvl.mons[i].shk = .Some(s.clone())
+    g.lvl.mons[i].peaceful = true
+    if !g.is_role(k.PM_ROGUE) { g.adjalign(sgn(g.u.align)) }
+    let n = g.Shk_name(i)
+    if g.shop_at(g.lvl.mons[i].x, g.lvl.mons[i].y) != s.room {
+        let seen = g.sees_mon(i)
+        if s.at == g.lvl.id { let p = g.near_spot(s.pos.x, s.pos.y, g.lvl.mons[i].num) ?? s.pos; g.put_mon(i, p.x, p.y); if g.sees_mon(i) { g.good("$n returns to ${his(g.lvl.mons[i])} shop."); seen = false } }
+        else { g.migrate(i, s.at, GO_RANDOM) }
+        if seen { g.good("Satisfied, $n suddenly disappears!") }
+    } else if was { g.good("$n calms down.") }
+    let more = false
+    for j in 0..g.lvl.mons.len() { if g.lvl.mons[j].hp > 0 { if g.lvl.mons[j].shk is .Some(z) { if z.angry { more = true } } } }
+    if !more { let any = false; for j in 0..g.lvl.mons.len() { if g.lvl.mons[j].hp > 0 { let m = g.lvl.mons[j].num; if mt(m).sym == k.S_KOP { if g.sees_mon(j) { any = true }; g.lvl.mons[j].hp = - 9999 } else if is_watch(m) { g.lvl.mons[j].peaceful = true } } }; if any { g.good("The Keystone Kops vanish into thin air.") } }
+}
+/// Gold thrown at a shopkeeper.
+pub fn Game.shk_paid(mut g: Game, i: u64, v: i64) {
+    let m = std.mem.replace(mut g.lvl.mons[i], Mon {})
+    g.mon_gold(mut m, v)
+    g.lvl.mons[i] = move m
+    let s = g.shk_of(i)
+    if s.robbed > 0 { s.robbed = max(s.robbed - v, 0); g.pline("The amount ${if s.robbed > 0 { "partially " } else { "" }}covers ${g.shk_name(i)}'s recent losses."); let done = s.robbed == 0; g.lvl.mons[i].shk = .Some(move s); if done { g.make_happy(i) } }
+    else if g.lvl.mons[i].peaceful { s.credit += v; g.good("You have ${s.credit} zorkmid${if s.credit == 1 { "" } else { "s" }} in credit."); g.lvl.mons[i].shk = .Some(move s) }
+    else { g.verb("Thanks, scum!") }
+}
+pub fn Game.shk_died(mut g: Game, i: u64) { clear_in(mut g.inv); let s = g.shk_of(i); if s.at == g.lvl.id { for j in 0..g.lvl.objs.len() { if g.shop_at(g.lvl.objs[j].x, g.lvl.objs[j].y) == s.room { g.lvl.objs[j].nocharge = false; g.lvl.objs[j].price = 0 } } } }
+/// Leaving with unpaid goods.
+fn Game.rob(mut g: Game, i: u64, near: bool) {
+    if !g.lvl.mons[i].can_move() { g.lvl.mons[i].sleeping = false; g.lvl.mons[i].frozen = 0 }
+    let total = g.owed(i)
+    let s = g.shk_of(i)
+    if s.credit >= total { g.pline("Your credit of ${s.credit} zorkmids is used to cover your shopping bill."); g.clear_bill(i); return }
+    g.bad("You escaped the shop without paying!")
+    total -= s.credit
+    g.clear_bill(i)
+    let z = g.shk_of(i)
+    z.robbed += total
+    g.lvl.mons[i].shk = .Some(move z)
+    g.bad("You stole $total zorkmid${if total == 1 { "" } else { "s" }} worth of merchandise.")
+    if !g.is_role(k.PM_ROGUE) { g.adjalign(- sgn(g.u.align)) }
+    g.pursue(i)
+    g.alert("An alarm sounds!")
+    g.anger_watch()
+    let any = false
+    for m in [k.PM_KEYSTONE_KOP, k.PM_KOP_SERGEANT, k.PM_KOP_LIEUTENANT, k.PM_KOP_KAPTAIN] { if g.vit[m.to_u64()].gone == 0 { any = true } }
+    if !any { g.pline("But no one seems to respond to it."); return }
+    g.alert(if near { "The Keystone Kops appear!" } else { "The Keystone Kops are after you!" })
+    if near { g.kops(g.u.x, g.u.y) } else { if g.stair_dir(true) is .Some(q) { g.kops(q.x, q.y) }; g.kops(g.lvl.mons[i].x, g.lvl.mons[i].y) }
+}
+fn Game.kops(mut g: Game, x: i64, y: i64) {
+    let n = g.depth() + g.rnd(5)
+    for (m, c) in [(k.PM_KEYSTONE_KOP, n), (k.PM_KOP_SERGEANT, n / 3 + 1), (k.PM_KOP_LIEUTENANT, n / 6), (k.PM_KOP_KAPTAIN, n / 9)] { if g.vit[m.to_u64()].gone != 0 { continue }; for _ in 0..c { let _ = g.makemon(m, x, y, MM_NOMSG | MM_NOGRP); } }
+}
+/// The hero digs a hole in a shop's floor.
+pub fn Game.shop_dig_warning(mut g: Game) {
+    let Some(i) = g.keeper(g.shop_at(g.u.x, g.u.y)) else { return }
+    if g.calm(i) { g.verb(if g.u.trap > 0 && g.u.traptype == k.TT_PIT { "Be careful, ${if g.u.female { "madam" } else { "sir" }}, or you might fall through the floor." } else { "${if g.u.female { "Madam" } else { "Sir" }}, do not damage the floor here!" }) }
+    if g.is_role(k.PM_KNIGHT) { g.pline("You feel like a common thief."); g.adjalign(- sgn(g.u.align)) }
+}
+pub fn Game.shop_hole(mut g: Game) fails { Stop } {
+    let Some(i) = g.keeper(g.shop_at(g.u.x, g.u.y)) else { return }
+    if !g.lvl.mons[i].can_move() || g.owed(i) == 0 || distmin(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) > 5 { return }
+    if !next2(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) { g.near_hero(i); if !next2(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) { g.verb("You miserable thief!"); g.rile(i); return } }
+    g.alert("${g.Shk_name(i)} leaps, and grabs your backpack!")
+    let keep: Vec<Obj> = []
+    let taken: Vec<Obj> = []
+    for j in 0..g.inv.len() { let o = std.mem.replace(mut g.inv[j], Obj {}); if o.worn & ~(k.W_SWAPWEP | k.W_QUIVER) != 0 || o.otyp == k.LEASH && o.use_n > 0 { keep.push(move o) } else { o.worn = 0; o.unpaid = false; o.price = 0; taken.push(move o) } }
+    g.inv = move keep
+    for j in 0..taken.len() { mon_take(mut g.lvl.mons[i], std.mem.replace(mut taken[j], Obj {})) }
+    g.update_worn()
+    g.u.amulet = false
+    for o in g.inv { if o.otyp == k.AMULET_OF_YENDOR { g.u.amulet = true } }
+}
+/// Remembers damage to a shop, to be paid for and repaired.
+pub fn Game.shop_damage(mut g: Game, x: i64, y: i64, cost: i64, mine: bool) {
+    let r = g.shop_at(x, y)
+    let near = r
+    if r < 0 { for d in 0..8i64 { let q = g.inside(x + dx(d), y + dy(d)); if q >= 0 && g.lvl.rooms[q.to_u64()].rtype >= k.SHOPBASE { near = q } } }
+    if near < 0 { return }
+    g.lvl.damage.push(Damage { x, y, cost: if mine { cost } else { 0 }, when: g.moves, door: g.shop_door_at(x, y), mine })
+}
+/// The keeper asks to be paid for damage done this turn.
+pub fn Game.settle_damage(mut g: Game, verb_: str) fails { Stop } {
+    let cost: i64 = 0
+    let (x, y) = (0i64, 0i64)
+    for j in 0..g.lvl.damage.len() { if g.lvl.damage[j].when == g.moves && g.lvl.damage[j].cost > 0 { cost += g.lvl.damage[j].cost; x = g.lvl.damage[j].x; y = g.lvl.damage[j].y; g.lvl.damage[j].cost = 0 } }
+    if cost == 0 { return }
+    let who: Option<u64> = .None
+    let best: i64 = 9999
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 { if g.lvl.mons[i].shk is .Some(s) { if s.at == g.lvl.id && g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) < best { best = g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y); who = .Some(i) } } } }
+    let Some(i) = who else { return }
+    let s = g.shk_of(i)
+    let n = g.Shk_name(i)
+    if s.angry || s.following { g.pursue(i); return }
+    if !g.lvl.mons[i].can_move() { g.lvl.mons[i].sleeping = false; g.lvl.mons[i].frozen = 0 }
+    let inshop = g.shop_at(g.u.x, g.u.y) >= 0
+    if inshop && !next2(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) { if distmin(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) <= 3 { g.pline("$n leaps towards you!"); g.near_hero(i) } }
+    else if !inshop && g.near_spot(x, y, g.lvl.mons[i].num) is .Some(p) { g.put_mon(i, p.x, p.y) }
+    let name: str = if g.u.female { "minx" } else { "cad" }
+    if !next2(g.u.x, g.u.y, x, y) && !inshop || g.gold() + s.credit < cost || g.one(50) || !next2(g.u.x, g.u.y, g.lvl.mons[i].x, g.lvl.mons[i].y) {
+        g.verb("How dare you $verb_ my ${if g.shop_door_at(x, y) { "door" } else { "shop" }}?")
+        g.pursue(i)
+        return
+    }
+    if g.yes("\"${cap(name)}! You did $cost zorkmids worth of damage!\" Pay?")? {
+        let q = g.use_credit(i, cost)
+        g.pay_to(i, q)
+        g.good("Mollified, ${g.shk_name(i)} accepts your restitution.")
+        let p = g.near_spot(s.pos.x, s.pos.y, g.lvl.mons[i].num) ?? s.pos
+        g.put_mon(i, p.x, p.y)
+    } else { g.verb("Oh, yes! You'll pay!"); g.pursue(i); g.adjalign(- sgn(g.u.align)) }
+}
+/// Mends what was broken, once nobody is in the way.
+fn Game.mend(mut g: Game, i: u64) {
+    if g.lvl.damage.len() == 0 { return }
+    let keep: Vec<Damage> = []
+    let told = false
+    for j in 0..g.lvl.damage.len() {
+        let d = g.lvl.damage[j]
+        if d.when + 5 > g.moves || d.x == g.u.x && d.y == g.u.y || g.mon_at(d.x, d.y) is .Some(_) { keep.push(d); continue }
+        if !told { told = true; if g.sees_mon(i) { g.pline("${g.Shk_name(i)} whispers an incantation.") } else if g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) < 16 { g.hear("someone muttering an incantation.") } }
+        if g.trap_at(d.x, d.y) is .Some(_) { g.del_trap(d.x, d.y) }
+        let loose: Vec<Obj> = []
+        for z in 0..32 { let _ = z; let Some(q) = g.top_obj(d.x, d.y) else { break }; loose.push(g.lift(q)) }
+        if d.door || g.shop_door_at(d.x, d.y) { g.set_typ(d.x, d.y, k.DOOR); g.set_flags(d.x, d.y, k.D_CLOSED) }
+        else if g.inside(d.x, d.y) < 0 {
+            let side = !is_wall(g.typ(d.x, d.y - 1)) && !g.is_door(d.x, d.y - 1) || !is_wall(g.typ(d.x, d.y + 1)) && !g.is_door(d.x, d.y + 1)
+            g.set_typ(d.x, d.y, if side { k.HWALL } else { k.VWALL })
+            g.set_flags(d.x, d.y, 0)
+        }
+        let s = g.shk_of(i)
+        for z in 0..loose.len() { g.place(std.mem.replace(mut loose[z], Obj {}), s.pos.x, s.pos.y) }
+        g.vision_stale = true
+        if g.cansee(d.x, d.y) { g.pline("Suddenly, ${if d.door { "the shop door reappears" } else { "a section of the shop is repaired" }}!") }
+    }
+    g.lvl.damage = move keep
+}
+/// A shopkeeper's turn: 0 stayed, 1 moved, 2 died, -1 let it act like any other monster.
+pub fn Game.shk_move(mut g: Game, i: u64) -> i64 fails { Stop } {
+    let s = g.shk_of(i)
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let home = s.at == g.lvl.id && g.shop_at(x, y) == s.room
+    if home { g.mend(i) }
+    let d = g.udist(x, y)
+    if s.angry || g.prop(k.CONFLICT) && !g.mon_resists(i, 0) { return if d < 3 { g.attack_hero(i)?; 0 } else { - 1 } }
+    if d < 3 && s.following { if g.moves % 5 == 0 { g.verb("${g.u.name}! Didn't you forget to pay?"); if g.one(9) { g.pline("${g.Shk_name(i)} doesn't like customers who don't pay."); g.rile(i) } }; return 0 }
+    if !home && !s.following { if s.at == g.lvl.id && g.near_spot(s.pos.x, s.pos.y, g.lvl.mons[i].num) is .Some(p) { if !g.cansee(x, y) && !g.cansee(p.x, p.y) { g.put_mon(i, p.x, p.y); return 1 } } }
+    let (gx, gy) = (s.pos.x, s.pos.y)
+    if s.following { gx = g.u.x; gy = g.u.y } else {
+        // Stand in the doorway's path while something is owed, or when tools must stay outside.
+        let ondoor = g.u.x == s.door.x && g.u.y == s.door.y
+        let tool = false
+        for o in g.inv { if o.otyp == k.PICK_AXE || o.otyp == k.DWARVISH_MATTOCK { tool = true } }
+        let owes = g.owed(i) > 0 || s.robbed > 0
+        let guardish = owes || ondoor && (tool || g.invisible() || g.u.steed != 0)
+        if !guardish && g.shop_at(g.u.x, g.u.y) == s.room && x == gx && y == gy {
+            // Step aside for customers.
+            for r in 0..8i64 { let q = (g.rn2(8) + r) % 8; let (a, b) = (x + dx(q), y + dy(q)); if g.inside(a, b) == s.room && g.goodpos(a, b, g.lvl.mons[i].num) && !(a == g.u.x && b == g.u.y) { g.put_mon(i, a, b); return 1 } }
+            return 0
+        }
+        if !guardish && g.shop_at(g.u.x, g.u.y) == s.room && dist2(x, y, gx, gy) < 3 { return 0 }
+        if x == gx && y == gy { return 0 }
+    }
+    let (a, b, _, ok) = g.pick_step(i, gx, gy, 1, false)
+    if ok && (a != x || b != y) && !(a == g.u.x && b == g.u.y) && g.mon_at(a, b) is .None && (s.following || g.inside(a, b) == s.room) { g.put_mon(i, a, b); return 1 }
+    0
+}
+/// Whether a shopkeeper keeps the hero from taking this step.
+pub fn Game.shk_blocks(mut g: Game, x: i64, y: i64) -> bool {
+    if !g.lvl.has_shop { return false }
+    let r = g.shop_at(g.u.x, g.u.y)
+    let Some(i) = g.keeper(r) else { return false }
+    let s = g.shk_of(i)
+    if !(g.lvl.mons[i].x == s.pos.x && g.lvl.mons[i].y == s.pos.y) || !g.lvl.mons[i].can_move() { return false }
+    let out = s.door.x == x && s.door.y == y && (g.owed(i) > 0 || s.robbed > 0)
+    let tool = false
+    for o in g.inv { if o.otyp == k.PICK_AXE || o.otyp == k.DWARVISH_MATTOCK { tool = true } }
+    let inn = s.door.x == g.u.x && s.door.y == g.u.y && g.inside(x, y) == r && has(g.flags(g.u.x, g.u.y), k.D_BROKEN) && (tool || g.invisible() || g.u.steed != 0)
+    if out || inn { g.pline("${g.Shk_name(i)}${if g.invisible() { " senses your motion and" } else { "" }} blocks your way!") }
+    out || inn
+}
+fn Game.shk_chat(mut g: Game, i: u64) {
+    let s = g.shk_of(i)
+    let n = g.Shk_name(i)
+    let owes = g.owed(i)
+    let cash = g.purse(i)
+    if s.angry { g.pline("$n mentions how much ${he(g.lvl.mons[i])} dislikes ${if s.robbed > 0 { "non-paying" } else { "rude" }} customers.") }
+    else if s.following { g.verb("${g.u.name}! Didn't you forget to pay?") }
+    else if owes > 0 { g.pline("$n says that your bill comes to $owes zorkmid${if owes == 1 { "" } else { "s" }}.") }
+    else if s.credit > 0 { g.pline("$n encourages you to use your ${s.credit} zorkmids of credit.") }
+    else if s.robbed > 0 { g.pline("$n complains about a recent robbery.") }
+    else if s.surcharge { g.pline("$n warns you that ${he(g.lvl.mons[i])} is watching you carefully.") }
+    else if cash < 50 { g.pline("$n complains that business is bad.") }
+    else if cash > 4000 { g.pline("$n says that business is good.") }
+    else if s.name == "Izchak" { g.pline(["$n says: 'These shopping malls give me a headache.'", "$n says: 'Slow down. Think clearly.'", "$n says: 'You need to take things one at a time.'", "$n says: 'I don't like poofy coffee... give me Colombian Supremo.'", "$n says that getting the devteam's agreement on anything is difficult.", "$n says that he has noticed those who serve their deity will prosper.", "$n says: 'Don't try to steal from me - I have friends in high places!'", "$n says: 'You may well need something from this shop in the future.'", "$n comments about the Valley of the Dead as being a gateway."][g.rn2(9).to_u64()]) }
+    else { g.pline("$n talks about the problem of shoplifters.") }
+}
+
+// ---- coming and going -------------------------------------------------------------------
+
+/// Reacts to the hero stepping into or out of a room.
+pub fn Game.enter_rooms(mut g: Game) fails { Stop } {
+    let (r, s) = (g.inside(g.u.x, g.u.y), g.shop_at(g.u.x, g.u.y))
+    let (r0, s0) = (g.u.room, g.u.shop)
+    let was_in = s0 >= 0 && g.inside(g.u.x0, g.u.y0) == s0
+    g.u.room = r
+    if s0 >= 0 && s != s0 { if g.keeper(s0) is .Some(i) { if g.owed(i) > 0 { g.rob(i, true) } } }
+    else if s0 >= 0 && s == s0 && r != s && was_in { if g.keeper(s) is .Some(i) { if g.owed(i) > 0 && g.calm(i) { g.verb(if g.shk_of(i).surcharge { "${g.u.name}! Don't you leave without paying!" } else { "${g.u.name}! Please pay before leaving." }) } } }
+    g.u.shop = s
+    if s >= 0 { g.price_shop() }
+    if s >= 0 && s != s0 { g.greet(s) }
+    if r < 0 || r == r0 { return }
+    let i = r.to_u64()
+    let rt = g.lvl.rooms[i].rtype
+    match rt {
+        k.ZOO => g.alert("Welcome to David's treasure zoo!"),
+        k.SWAMP => g.pline("It ${if g.blind() { "feels rather humid" } else { "looks rather muddy" }} down here."),
+        k.COURT => g.alert("You enter an opulent throne room!"),
+        k.LEPREHALL => g.alert("You enter a leprechaun hall!"),
+        k.MORGUE => g.alert(if g.night { "Run away! Run away!" } else { "You have an uncanny feeling..." }),
+        k.BEEHIVE => g.alert("You enter a giant beehive!"),
+        k.COCKNEST => g.alert("You enter a disgusting nest!"),
+        k.ANTHOLE => g.alert("You enter an anthole!"),
+        k.BARRACKS => { let any = false; for m in g.lvl.mons { if m.hp > 0 && is_soldier(m.num) && g.inside(m.x, m.y) == r { any = true } }; g.alert(if any { "You enter a military barracks!" } else { "You enter an abandoned barracks." }) }
+        k.DELPHI => { for m in g.lvl.mons { if m.hp > 0 && m.num == k.PM_ORACLE { g.verb(if m.peaceful { "Hello, ${g.u.name}, welcome to Delphi!" } else { "You're in Delphi, ${g.u.name}." }); break } } }
+        k.TEMPLE => { g.enter_temple(r); return }
+        _ => return,
+    }
+    if rt >= k.SHOPBASE { return }
+    g.lvl.rooms[i].rtype = k.OROOM
+    match rt { k.COURT => g.lvl.has_court = false, k.SWAMP => g.lvl.has_swamp = false, k.MORGUE => g.lvl.has_morgue = false, k.ZOO => g.lvl.has_zoo = false, k.BARRACKS => g.lvl.has_barracks = false, k.BEEHIVE => g.lvl.has_beehive = false, _ => () }
+    if rt == k.COURT || rt == k.SWAMP || rt == k.MORGUE || rt == k.ZOO { let quiet = g.prop(k.STEALTH); for m in 0..g.lvl.mons.len() { if g.lvl.mons[m].hp > 0 && g.inside(g.lvl.mons[m].x, g.lvl.mons[m].y) == r && !quiet && g.one(3) { g.lvl.mons[m].sleeping = false } } }
+}
+fn Game.greet(mut g: Game, s: i64) {
+    let Some(i) = g.keeper(s) else { g.pline("This shop appears to be deserted."); return }
+    g.achieve(k.ACH_SHOP)
+    let q = g.shk_of(i)
+    let name = data.SHOPS[(q.shoptype - k.SHOPBASE).to_u64()].name
+    if !g.calm(i) || q.following { return }
+    if g.invisible() { g.pline("${g.Shk_name(i)} senses your presence."); g.verb("Invisible customers are not welcome!"); return }
+    if q.angry { g.verb("So, ${g.u.name}, you dare return to ${s_suffix(g.shk_name(i))} $name?!") }
+    else if q.surcharge { g.verb("Back again, ${g.u.name}? I've got my eye on you.") }
+    else if q.robbed > 0 { g.pline("${g.Shk_name(i)} mutters imprecations against shoplifters.") }
+    else { g.verb("Hello, ${g.u.name}! Welcome${if q.visits > 0 { " again" } else { "" }} to ${s_suffix(g.shk_name(i))} $name!"); q.visits += 1; g.lvl.mons[i].shk = .Some(move q) }
+    let n: i64 = 0
+    let what: str = ""
+    for o in g.inv { if o.otyp == k.PICK_AXE || o.otyp == k.DWARVISH_MATTOCK { n += o.quan; what = if o.otyp == k.PICK_AXE { "pick-axe" } else { "mattock" } } }
+    let polite = !g.shk_of(i).surcharge
+    if n > 0 { g.verb(if polite { "Will you please leave your $what${if n > 1 { "s" } else { "" }} outside?" } else { "Leave the $what${if n > 1 { "s" } else { "" }} outside." }) }
+    else if g.mon_i(g.u.steed) is .Some(m) { g.verb(if polite { "Will you please leave ${g.y_mon(m)} outside?" } else { "Leave ${g.y_mon(m)} outside." }) }
+    else { return }
+    let z = g.shk_of(i)
+    if !(g.lvl.mons[i].x == z.pos.x && g.lvl.mons[i].y == z.pos.y) && g.mon_at(z.pos.x, z.pos.y) is .None { g.put_mon(i, z.pos.x, z.pos.y) }
+}
+/// The hero is about to leave the level.
+pub fn Game.leave_rooms(mut g: Game) fails { Stop } {
+    if g.u.shop >= 0 { if g.keeper(g.u.shop) is .Some(i) { if g.owed(i) > 0 { g.rob(i, false) } } }
+    g.u.shop = - 1
+    g.u.room = - 1
+}

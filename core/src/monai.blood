@@ -1,0 +1,807 @@
+/// How monsters think and move, pets included.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+// ---- small facts ------------------------------------------------------------------------
+
+/// Marks set by fear: a scare monster scroll, a holy place, or Elbereth underfoot.
+pub fn Game.scary(g: Game, x: i64, y: i64, i: u64) -> bool {
+    let m = g.lvl.mons[i].num
+    if g.lvl.mons[i].shk is .Some(_) || g.lvl.mons[i].guard || m == k.PM_WIZARD_OF_YENDOR || is_rider(m) || m == k.PM_ANGEL || mt(m).sym == k.S_ANGEL && g.lvl.mons[i].minion || m == k.PM_MINOTAUR { return false }
+    if is_vampire(m) && g.typ(x, y) == k.ALTAR { return true }
+    if g.find_floor(x, y, k.SCR_SCARE_MONSTER) is .Some(_) { return true }
+    if mt(m).sym == k.S_HUMAN || g.lvl.mons[i].peaceful || g.in_hell() || g.at_endgame() { return false }
+    if x != g.u.x || y != g.u.y { return false }
+    if g.engr_at(x, y) is .Some(e) { return g.lvl.engr[e].kind != E_HEAD && has_word(g.lvl.engr[e].text, "elbereth") }
+    false
+}
+/// The hero stands in a temple of their own god, in good standing.
+pub fn Game.sanctuary(g: Game) -> bool {
+    if g.u.record <= - 4 { return false }
+    let r = g.inside(g.u.x, g.u.y)
+    if r < 0 || g.lvl.rooms[r.to_u64()].rtype != k.TEMPLE { return false }
+    for i in 0..g.lvl.mons.len() { if g.lvl.mons[i].hp > 0 && g.lvl.mons[i].peaceful && g.lvl.mons[i].priest is .Some(p) { if !g.lvl.mons[i].minion && p.room == r && p.align == g.u.align { return true } } }
+    false
+}
+fn Game.can_teleport_here(g: Game) -> bool { !g.lvl.noteleport && !(g.lvl.id.dnum == DN_PLANES) }
+pub fn has_pick(m: Mon) -> bool { for o in m.inv { if o.is_pick() { return true } }; false }
+pub fn Mon.wep_i(m: Mon) -> Option<u64> { if m.wielded == 0 { return .None }; for i in 0..m.inv.len() { if m.inv[i].id == m.wielded { return .Some(i) } }; .None }
+pub fn Mon.tunnels(m: Mon) -> bool { f1(m.num, k.M1_TUNNEL) && (!f1(m.num, k.M1_NEEDPICK) || has_pick(m)) }
+fn ranged(m: Mon) -> bool { let t = mt(m.num); for j in 0..6u64 { let a = t.atk[j].at; if a == k.AT_BREA || a == k.AT_SPIT || a == k.AT_GAZE || a == k.AT_MAGC { return true } }; for o in m.inv { if o.is_missile() || o.is_launcher() || o.otyp == k.DAGGER || o.cls == k.WAND_CLASS && o.spe > 0 { return true } }; false }
+
+/// Squares a monster may step to. Each comes with a flag: 1 hero there, 2 monster there, 4 trap, 8 needs digging.
+pub fn Game.steps(mut g: Game, i: u64, conflict: bool) -> Vec<(i64, i64, i64)> {
+    let r: Vec<(i64, i64, i64)> = []
+    let m = g.lvl.mons[i].num
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let here_door = g.door_diag(x, y)
+    let eel = mt(m).sym == k.S_EEL
+    let wet = swimmer(m) || eel || g.lvl.mons[i].flies() || m == k.PM_WATER_ELEMENTAL || f1(m, k.M1_AMPHIBIOUS) || clinger(m)
+    let hot = g.lvl.mons[i].flies() && m != k.PM_FLOATING_EYE || g.lvl.mons[i].num == k.PM_SALAMANDER || m == k.PM_FIRE_ELEMENTAL || m == k.PM_RED_DRAGON || m == k.PM_FIRE_VORTEX
+    let ghost = phaser(m)
+    let digs = g.lvl.mons[i].tunnels() && !(f1(m, k.M1_NEEDPICK) && g.lvl.sokoban)
+    let ooze = f1(m, k.M1_AMORPHOUS) || is_whirly(m) || m == k.PM_FOG_CLOUD
+    let hands = !nohands(m) && !tiny(m)
+    let opens = hands
+    let keys = g.lvl.mons[i].shk is .Some(_) || m == k.PM_WIZARD_OF_YENDOR || is_rider(m)
+    if hands { for o in g.lvl.mons[i].inv { if o.otyp == k.SKELETON_KEY || o.otyp == k.LOCK_PICK || o.otyp == k.CREDIT_CARD { keys = true } } }
+    let busts = f2(m, k.M2_GIANT)
+    let throws = f2(m, k.M2_ROCKTHROW)
+    let grid = m == k.PM_GRID_BUG
+    let tame = g.lvl.mons[i].tame > 0
+    for d in 0..8i64 {
+        let (a, b) = (x + dx(d), y + dy(d))
+        if !isok(a, b) { continue }
+        let diag = dx(d) != 0 && dy(d) != 0
+        if grid && diag { continue }
+        let t = g.typ(a, b)
+        let fl: i64 = 0
+        if t < k.POOL {
+            if ghost && g.may_pass(a, b) { () }
+            else if digs && g.may_dig(a, b) && t != k.SDOOR && !(t == k.TREE && !has_axe(g.lvl.mons[i])) && a > 1 && a < COLNO - 2 && b > 1 && b < ROWNO - 2 { fl |= 8 }
+            else { continue }
+        }
+        if t == k.IRONBARS && !(ghost || tiny(m) && !diag || f1(m, k.M1_AMORPHOUS) || is_whirly(m) || m == k.PM_BLACK_PUDDING || m == k.PM_RUST_MONSTER) { continue }
+        if t == k.LAVAWALL && !ghost { continue }
+        if t == k.DOOR && !ghost && !ooze {
+            if diag && g.door_diag(a, b) { continue }
+            let f = g.flags(a, b)
+            if has(f, k.D_CLOSED) && !opens && !busts && fl & 8 == 0 { continue }
+            if has(f, k.D_LOCKED) && !keys && !busts && !digs { continue }
+        }
+        if diag && here_door && !ghost && !ooze { continue }
+        // Tight squeezes stop big or laden monsters.
+        if diag && g.bad_rock(m, x, b) && g.bad_rock(m, a, y) && (big(m) && !f1(m, k.M1_SLITHY) && !ooze || g.lvl.sokoban) { continue }
+        if eel && !g.is_pool(a, b) && g.is_pool(x, y) && !g.one(4) { continue }
+        if g.is_pool(a, b) && !wet || g.is_lava(a, b) && !hot { continue }
+        if (t == k.WATER) && !swimmer(m) && !eel { continue }
+        if g.boulder_at(a, b) && !throws && !ghost && !(tiny(m) && g.lvl.mons[i].inv.len() == 0 && !g.lvl.sokoban) { continue }
+        if a == g.u.x && b == g.u.y {
+            if g.lvl.mons[i].peaceful && !conflict { continue }
+            fl |= 1
+        } else if a == g.lvl.mons[i].mux && b == g.lvl.mons[i].muy && !g.lvl.mons[i].peaceful && !tame && g.mon_at(a, b) is .None { fl |= 0 }
+        else if g.mon_at(a, b) is .Some(o) {
+            if o == i { continue }
+            let mine = tame
+            if !conflict && !mine && !foes(m, g.lvl.mons[o].num) { continue }
+            if tame && g.lvl.mons[o].tame > 0 && !conflict { continue }
+            fl |= 2
+        }
+        if g.scary(a, b, i) && !(a == g.u.x && b == g.u.y) && !g.lvl.mons[i].peaceful { continue }
+        if (undead(m) || is_vampire(m)) && g.find_floor(a, b, k.CLOVE_OF_GARLIC) is .Some(_) { continue }
+        if g.trap_at(a, b) is .Some(q) {
+            let kd = g.lvl.traps[q].kind
+            let harmless = kd == k.RUST_TRAP && m != k.PM_IRON_GOLEM || kd == k.STATUE_TRAP || kd == k.VIBRATING_SQUARE || kd == k.MAGIC_PORTAL || g.lvl.mons[i].flies() && (is_pit(kd) || is_hole(kd) || kd == k.BEAR_TRAP || kd == k.LANDMINE || kd == k.SQKY_BOARD) || kd == k.WEB && (mt(m).sym == k.S_SPIDER || f1(m, k.M1_AMORPHOUS) || is_whirly(m)) || kd == k.SLP_GAS_TRAP && g.lvl.mons[i].resist_type(k.SLEEP_RES) || kd == k.FIRE_TRAP && g.lvl.mons[i].resist_type(k.FIRE_RES)
+            if !harmless { if has(g.lvl.mons[i].trapseen, 1 << (kd - 1)) && g.rn2(40) != 0 { continue }; fl |= 4 }
+        }
+        r.push((a, b, fl))
+    }
+    r
+}
+fn has_axe(m: Mon) -> bool { for o in m.inv { if o.is_axe() { return true } }; false }
+pub fn Game.bad_rock(g: Game, m: i64, x: i64, y: i64) -> bool {
+    if g.boulder_at(x, y) && !(m >= 0 && f2(m, k.M2_ROCKTHROW)) { return true }
+    is_rock(g.typ(x, y)) && !(m >= 0 && (f1(m, k.M1_TUNNEL) && !f1(m, k.M1_NEEDPICK) || phaser(m) && g.may_pass(x, y)))
+}
+/// Old enemies among monsters.
+fn foes(a: i64, b: i64) -> bool { a == k.PM_PURPLE_WORM && b == k.PM_SHRIEKER }
+pub fn is_zombie(m: i64) -> bool { mt(m).sym == k.S_ZOMBIE }
+
+/// Where a monster thinks the hero is.
+fn Game.guess_hero(mut g: Game, i: u64) {
+    let seen = !(g.invisible() && !f1(g.lvl.mons[i].num, k.M1_SEE_INVIS)) && !g.lvl.mons[i].blind()
+    let (mx, my) = (g.u.x, g.u.y)
+    if g.lvl.mons[i].tame == 0 && g.lvl.mons[i].id != g.u.stuck {
+        let disp: i64 = if !seen { if g.u.underwater { 3 } else { 1 } } else if g.prop(k.DISPLACED) { if g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) { 2 } else { 1 } } else { 0 }
+        let found = if !seen { g.one(3) } else if g.prop(k.DISPLACED) { g.one(4) } else { true }
+        if disp > 0 && !found {
+            for _ in 0..50 {
+                let (a, b) = (g.u.x - disp + g.rn2(2 * disp + 1), g.u.y - disp + g.rn2(2 * disp + 1))
+                if isok(a, b) && !(a == g.lvl.mons[i].x && b == g.lvl.mons[i].y) && (a == g.u.x && b == g.u.y || accessible(g.typ(a, b)) && !g.door_shut(a, b)) { mx = a; my = b; break }
+            }
+        }
+    }
+    g.lvl.mons[i].mux = mx
+    g.lvl.mons[i].muy = my
+}
+
+// ---- the monsters' turn -----------------------------------------------------------------
+
+/// Every monster with enough movement acts once. True if some could act again.
+pub fn Game.move_monsters(mut g: Game) -> bool fails { Stop } {
+    let again = false
+    let n = g.lvl.mons.len()
+    for i in 0..n {
+        if i >= g.lvl.mons.len() { break }
+        if g.lvl.mons[i].hp <= 0 || g.lvl.mons[i].id == g.u.steed || g.lvl.mons[i].move_ < 12 { continue }
+        g.lvl.mons[i].move_ -= 12
+        if g.lvl.mons[i].move_ >= 12 { again = true }
+        if g.vision_stale { g.look_around() }
+        if g.in_trouble(i)? { continue }
+        // Things that lie in wait.
+        if f1(g.lvl.mons[i].num, k.M1_HIDE) && !g.lvl.mons[i].hidden && g.lvl.mons[i].ap == 0 && !g.lvl.mons[i].cancelled && !g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) && g.one(3) { g.lvl.mons[i].hidden = mt(g.lvl.mons[i].num).sym != k.S_MIMIC; if mt(g.lvl.mons[i].num).sym == k.S_MIMIC { let m = std.mem.replace(mut g.lvl.mons[i], Mon {}); g.disguise(mut m); g.lvl.mons[i] = move m }; continue }
+        if g.lvl.mons[i].hidden && distmin(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) > 1 && !(mt(g.lvl.mons[i].num).sym == k.S_EEL) && g.rn2(3) != 0 { continue }
+        let was = g.sees_mon(i)
+        let conflict = g.prop(k.CONFLICT) && g.lvl.mons[i].shk is .None && !g.lvl.mons[i].guard && dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) <= 64 && g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) && !g.mon_resists(i, k.RING_CLASS)
+        if conflict && g.lvl.mons[i].id != g.u.stuck { if g.conflict_fight(i)? { continue } }
+        let here = g.lvl.id
+        g.act(i, conflict)?
+        if g.lvl.id != here { return false }
+        if i < g.lvl.mons.len() && g.lvl.mons[i].hp > 0 && !was && !g.lvl.mons[i].peaceful && g.lvl.mons[i].tame == 0 && g.lvl.mons[i].ap == 0 && !g.lvl.mons[i].hidden && !g.hallu() && g.sees_mon(i) && !g.scary(g.u.x, g.u.y, i) { if g.task is .Some(_) || g.run > 0 || g.multi > 0 { g.interrupt() } }
+    }
+    again
+}
+/// Water, lava and gas do their work on a monster. True if it died or is lost for this turn.
+pub fn Game.in_trouble(mut g: Game, i: u64) -> bool fails { Stop } {
+    let (x, y, m) = (g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].num)
+    if g.is_lava(x, y) && !g.lvl.mons[i].flies() && !f1(m, k.M1_CLING) && !g.lvl.mons[i].resist_type(k.FIRE_RES) { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} burns to a crisp.") }; if g.mon_dead(i) { g.lvl.mons[i].hp = - 9999 }; return true }
+    if g.is_pool(x, y) && !g.lvl.mons[i].flies() && !clinger(m) && !swimmer(m) && !f1(m, k.M1_AMPHIBIOUS) && !f1(m, k.M1_BREATHLESS) && mt(m).sym != k.S_EEL && m != k.PM_WATER_ELEMENTAL { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} drowns.") }; if g.mon_dead(i) { g.lvl.mons[i].hp = - 9999 }; return true }
+    if m == k.PM_GREMLIN && (g.is_pool(x, y) || g.typ(x, y) == k.FOUNTAIN) && g.one(3) { let _ = g.clone_mon(i) }
+    if m == k.PM_IRON_GOLEM && g.is_pool(x, y) && g.one(5) { g.lvl.mons[i].hp -= g.d(2, 6); if g.lvl.mons[i].hp < 1 { g.mon_killed(i, "")?; return true } }
+    if mt(m).sym == k.S_EEL && !g.is_pool(x, y) { if g.lvl.mons[i].hp > 1 && g.rn2(g.lvl.mons[i].hp) > g.rn2(8) { g.lvl.mons[i].hp -= 1 }; g.monflee(i, 2, false, false) }
+    for c in 0..g.lvl.clouds.len() {
+        let inn = false
+        for p in g.lvl.clouds[c].cells { if p.x == x && p.y == y { inn = true } }
+        if inn && g.lvl.clouds[c].damage > 0 && !f1(m, k.M1_BREATHLESS) && !nonliving(m) && !g.lvl.mons[i].resist_type(k.POISON_RES) {
+            let by = g.lvl.clouds[c].byu
+            g.lvl.mons[i].hp -= g.rnd(g.lvl.clouds[c].damage) + 5
+            if g.lvl.mons[i].hp < 1 { if by { g.killed(i, false)? } else { g.mon_killed(i, "gas cloud")? }; return true }
+        }
+    }
+    false
+}
+/// Ring-of-conflict brawls: attack a neighbor. True if it did.
+fn Game.conflict_fight(mut g: Game, i: u64) -> bool fails { Stop } {
+    for j in 0..g.lvl.mons.len() {
+        if j == i || g.lvl.mons[j].hp <= 0 || !next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[j].x, g.lvl.mons[j].y) || g.lvl.mons[j].id == g.u.steed { continue }
+        let _ = g.mon_vs_mon(i, j)?
+        return true
+    }
+    false
+}
+/// Wakes a sleeper when the hero comes near.
+fn Game.disturb(mut g: Game, i: u64) {
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let s = mt(g.lvl.mons[i].num).sym
+    if g.couldsee(x, y) && g.udist(x, y) < 100 && (!g.prop(k.STEALTH) || g.lvl.mons[i].num == k.PM_ETTIN && g.rn2(10) != 0)
+        && (!(s == k.S_NYMPH || g.lvl.mons[i].num == k.PM_JABBERWOCK || s == k.S_LEPRECHAUN) || g.one(50))
+        && (g.prop(k.AGGRAVATE_MONSTER) || s == k.S_DOG || s == k.S_HUMAN || g.one(7) && g.lvl.mons[i].ap != 1 && g.lvl.mons[i].ap != 2) { g.lvl.mons[i].sleeping = false }
+}
+/// One monster's action.
+fn Game.act(mut g: Game, i: u64, conflict: bool) fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let t = mt(m)
+    let part = g.station(m)
+    if part == k.MS_LEADER || part == k.MS_NEMESIS || m == k.PM_PRISONER { if g.lvl.mons[i].can_move() && next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) { let here = g.lvl.id; g.quest_talk(i)?; if g.lvl.id != here || g.lvl.mons[i].hp <= 0 || g.lvl.mons[i].peaceful { return } } else if part == k.MS_LEADER { g.lvl.mons[i].strat = 0 } }
+    if part == k.MS_LEADER && g.lvl.mons[i].peaceful { return }
+    if g.lvl.mons[i].wait {
+        let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+        // Some wait for the hero to come into view, others for a touch.
+        if g.couldsee(x, y) && g.sees_mon(i) && (has(g.habits(m), k.M3_WAITFORU) || !has(g.habits(m), k.M3_WAITMASK)) || next2(x, y, g.u.x, g.u.y) || g.lvl.mons[i].hp < g.lvl.mons[i].hpmax { g.lvl.mons[i].wait = false } else { return }
+    }
+    if g.lvl.mons[i].sleeping { g.disturb(i); if g.lvl.mons[i].sleeping { return } }
+    if g.lvl.mons[i].frozen > 0 { return }
+    if g.lvl.mons[i].ap != 0 && g.lvl.mons[i].ap != 3 { return }
+    if g.lvl.mons[i].conf && g.one(50) { g.lvl.mons[i].conf = false }
+    if g.lvl.mons[i].stun && g.one(10) { g.lvl.mons[i].stun = false }
+    if g.lvl.mons[i].flee && g.one(40) && f1(m, k.M1_TPORT) && g.can_teleport_here() { let _ = g.rloc(i); return }
+    if t.snd == k.MS_SHRIEK && !g.udist_near(i, 1) && g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) && g.one(10) { g.shriek(i)? }
+    if m == k.PM_MEDUSA && g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) { for a in t.atk { if a.at == k.AT_GAZE { g.gaze(i, a)?; if g.lvl.mons[i].hp <= 0 { return } } } }
+    if g.lvl.mons[i].flee && g.lvl.mons[i].fleetim == 0 && g.lvl.mons[i].hp == g.lvl.mons[i].hpmax && g.one(25) { g.lvl.mons[i].flee = false }
+    g.guess_hero(i)
+    if is_were(m) { g.were_change(i) }
+    if g.lvl.mons[i].cham >= 0 && g.one(if g.lvl.mons[i].cham == k.PM_CHAMELEON || is_vampire(g.lvl.mons[i].cham) { 6 } else { 20 }) { g.shift_shape(i) }
+    if has(t.f3, k.M3_COVETOUS) && g.covet(i)? { return }
+    if !g.lvl.mons[i].can_move() { return }
+    let near = next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].mux, g.lvl.mons[i].muy)
+    let close = dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].mux, g.lvl.mons[i].muy) <= 64
+    let scared = false
+    if near && !g.lvl.mons[i].peaceful && (g.scary(g.u.x, g.u.y, i) || g.sanctuary()) && !(g.u.stuck == g.lvl.mons[i].id) {
+        if g.rn2(7) != 0 { scared = true; g.monflee(i, g.rnd(10), true, true) }
+        if g.engr_at(g.u.x, g.u.y) is .Some(e) { if g.lvl.engr[e].kind != E_BURN && g.one(7) && g.find_floor(g.u.x, g.u.y, k.SCR_SCARE_MONSTER) is .None { g.del_engr(g.u.x, g.u.y) } }
+    }
+    if g.use_defensive(i)? { return }
+    if g.lvl.mons[i].hp <= 0 { return }
+    if g.use_misc(i) { return }
+    if demon(m) && f2(m, k.M2_LORD | k.M2_PRINCE) && g.lvl.mons[i].peaceful && near && g.lvl.mons[i].tame == 0 && t.snd == k.MS_BRIBE { g.demand_bribe(i)?; return }
+    if (m == k.PM_MIND_FLAYER || m == k.PM_MASTER_MIND_FLAYER) && !g.lvl.mons[i].peaceful && g.one(20) { g.mind_blast(i)?; if g.lvl.mons[i].hp <= 0 { return } }
+    let moved: i64 = 0
+    let gold = g.gold() > 0
+    if !near || g.lvl.mons[i].flee || scared || g.lvl.mons[i].conf || g.lvl.mons[i].stun || g.lvl.mons[i].invis && g.one(3) || t.sym == k.S_LEPRECHAUN && !gold && g.rn2(2) != 0 || f2(m, k.M2_WANDER) && g.one(4) || g.lvl.mons[i].blind() && g.one(4) || g.lvl.mons[i].peaceful {
+        moved = g.step_mon(i, conflict)?
+        if i >= g.lvl.mons.len() || g.lvl.mons[i].hp <= 0 || moved == 2 { return }
+        // Having moved, only those with ranged attacks go on.
+        if moved == 1 { if !(ranged(g.lvl.mons[i]) && !next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y)) { return } }
+    }
+    if (!g.lvl.mons[i].peaceful || conflict) && moved != 3 && !scared && g.hp_now() > 0 {
+        if dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].mux, g.lvl.mons[i].muy) <= 64 || close { g.attack_hero(i)? }
+    }
+    if i < g.lvl.mons.len() && g.lvl.mons[i].hp > 0 && !g.lvl.mons[i].peaceful && t.snd == k.MS_CUSS && g.couldsee(g.lvl.mons[i].x, g.lvl.mons[i].y) && g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) < 100 && g.one(5) { g.cuss(i) }
+}
+fn Game.udist_near(g: Game, i: u64, n: i64) -> bool { distmin(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) <= n }
+fn Game.shriek(mut g: Game, i: u64) fails { Stop } {
+    if g.lvl.mons[i].num != k.PM_SHRIEKER { return }
+    if g.deaf() { return }
+    g.pline("${g.Mon_nam(i)} shrieks."); g.interrupt()
+    if g.one(10) { let _ = g.makemon(if g.rn2(13) != 0 || g.difficulty() < 5 { - 1 } else { k.PM_PURPLE_WORM }, 0, 0, 0) }
+    g.wake_near(g.lvl.mons[i].x, g.lvl.mons[i].y, 0, false)
+}
+fn Game.cuss(mut g: Game, i: u64) {
+    if g.deaf() { return }
+    let n = g.Mon_nam(i)
+    if g.lvl.mons[i].num == k.PM_WIZARD_OF_YENDOR {
+        if g.one(5) { g.pline("$n laughs fiendishly."); return }
+        let v = ["Thy life force shall be mine!", "Relinquish the amulet, ${g.u.name}!", "Hell shall soon claim thy remains, wretch!", "Thou hast chosen thy fate, fool!", "Resistance is useless, ${if g.u.female { "wench" } else { "knave" }}!", "Even now thy life force ebbs, ${g.u.name}!", "Savor thy breath, ${g.u.name}, it be thy last!"]
+        g.verb(v[g.rn2(7).to_u64()])
+    } else if g.lvl.mons[i].minion { g.verb(["Repent, and thou shalt be saved!", "Thou shalt pay for thine insolence!", "Very soon, my child, thou shalt meet thy maker.", "The great ${g.god(1)} hath sent us to make thee pay for thy sins!"][g.rn2(4).to_u64()]) }
+    else { g.verb(["I first mistook thee for a statue, when I regarded thy head of stone.", "Thou art as a flea-bitten jackal.", "Thy mother was a slime mold!", "I shall feast upon thy bones."][g.rn2(4).to_u64()]) }
+}
+fn Game.mind_blast(mut g: Game, i: u64) fails { Stop } {
+    let far = g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) > 400
+    g.alert("A wave of psychic energy pours over you!")
+    if far { g.pline("It feels quite soothing."); return }
+    if g.u.invulnerable { return }
+    let seen = g.telepathic()
+    if g.senses_mon(i) || seen && g.rn2(2) != 0 || g.one(10) { g.bad("It locks on to your ${if seen && g.blind() { "telepathy" } else { "mind" }}!"); let n = g.rnd(15); g.hit_magical(n, "psychic blast")? }
+    for j in 0..g.lvl.mons.len() { if g.lvl.mons[j].hp > 0 && j != i && !g.lvl.mons[j].peaceful == g.lvl.mons[i].peaceful && !mindless(g.lvl.mons[j].num) && g.one(13) { g.lvl.mons[j].hp -= g.rnd(15); if g.lvl.mons[j].hp < 1 { g.mon_killed(j, "")? } } }
+}
+
+// ---- moving -----------------------------------------------------------------------------
+
+/// Moves a monster. 0 stayed, 1 moved, 2 died or left, 3 busy.
+fn Game.step_mon(mut g: Game, i: u64, conflict: bool) -> i64 fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let t = mt(m)
+    if g.lvl.mons[i].trapped {
+        let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+        let kd = g.trap_kind(x, y)
+        if kd == 0 { g.lvl.mons[i].trapped = false }
+        else if g.one(if kd == k.WEB { 10 } else { 40 }) || big(m) && kd == k.BEAR_TRAP && g.one(4) { g.lvl.mons[i].trapped = false } else { return 0 }
+    }
+    if g.lvl.mons[i].eating > 0 { g.lvl.mons[i].eating -= 1; return 3 }
+    if f1(m, k.M1_CONCEAL) && g.top_obj(g.lvl.mons[i].x, g.lvl.mons[i].y) is .Some(_) && g.rn2(10) != 0 && !g.lvl.mons[i].flee && g.lvl.mons[i].tame == 0 { return 0 }
+    if g.lvl.mons[i].tame > 0 { return g.pet_move(i, conflict)? }
+    if g.lvl.mons[i].shk is .Some(_) { let r = g.shk_move(i)?; if r >= 0 { return r } }
+    if g.lvl.mons[i].priest is .Some(_) && !g.lvl.mons[i].minion && g.lvl.mons[i].peaceful { return g.priest_move(i) }
+    if g.lvl.mons[i].guard { let r = g.guard_move(i)?; if r >= 0 { return r } }
+    if m == k.PM_TENGU && g.one(5) && !g.lvl.mons[i].cancelled && g.can_teleport_here() { if g.lvl.mons[i].hp < 7 || g.lvl.mons[i].peaceful || g.rn2(2) != 0 { let _ = g.rloc(i) } else { g.near_hero(i) }; return 1 }
+    if g.u.swallowed && !g.lvl.mons[i].flee && g.u.stuck != g.lvl.mons[i].id { return 1 }
+    let (ox, oy) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let (gx, gy) = (g.lvl.mons[i].mux, g.lvl.mons[i].muy)
+    let appr: i64 = if g.lvl.mons[i].flee { - 1 } else { 1 }
+    let view = g.couldsee(ox, oy) && (g.lit(gx, gy) || !g.lit(ox, oy)) && dist2(ox, oy, gx, gy) <= 36
+    if g.lvl.mons[i].conf || g.u.swallowed && g.u.stuck == g.lvl.mons[i].id { appr = 0 }
+    else {
+        if g.lvl.mons[i].blind() || view && g.invisible() && !f1(m, k.M1_SEE_INVIS) && g.rn2(11) != 0 { appr = 0 }
+        if !view && !f1(m, k.M1_NOEYES) && appr == 1 { if g.track(ox, oy) is .Some(p) { gx = p.x; gy = p.y } }
+    }
+    if g.lvl.mons[i].peaceful && !conflict { appr = 0 }
+    if t.sym == k.S_BAT && appr != 0 && g.one(3) { appr = 0 }
+    if m == k.PM_LEPRECHAUN && appr == 1 { let n: i64 = 0; for o in g.lvl.mons[i].inv { if o.cls == k.COIN_CLASS { n += o.quan } }; if n > g.gold() { appr = - 1 } }
+    // Keep away and shoot rather than walk into a sword.
+    if appr == 1 && !g.lvl.mons[i].peaceful && dist2(ox, oy, gx, gy) < 25 && lined(ox, oy, gx, gy) && g.lvl.mons[i].hp < (g.lvl.mons[i].hpmax + 2) / 3 && ranged(g.lvl.mons[i]) && t.mov > 12 { appr = - 1 }
+    // Tempting things nearby.
+    if (!g.lvl.mons[i].peaceful || g.one(10)) && !g.lvl.sokoban && (appr != 1 || !lined(ox, oy, g.u.x, g.u.y) || !view) && t.mov > 0 {
+        let best: i64 = 50
+        for o in g.lvl.objs { let d = dist2(o.x, o.y, ox, oy); if d < best && d > 0 && g.wants(g.lvl.mons[i], o) && !(o.x == g.u.x && o.y == g.u.y) && g.clear_path(ox, oy, o.x, o.y) && g.inside(o.x, o.y) == g.inside(ox, oy) { best = d; gx = o.x; gy = o.y; appr = 1 } }
+    }
+    let (nx, ny, fl, found) = g.pick_step(i, gx, gy, appr, conflict)
+    if !found { return 0 }
+    if fl & 1 != 0 { return 0 }
+    if fl & 2 != 0 { if g.mon_at(nx, ny) is .Some(j) { let _ = g.mon_vs_mon(i, j)?; return 3 } else { return 0 } }
+    g.arrive(i, nx, ny, fl)?
+}
+pub fn lined(x: i64, y: i64, a: i64, b: i64) -> bool { x == a || y == b || (x - a).abs() == (y - b).abs() }
+/// Chooses the best square: (x, y, flags, found).
+fn Game.pick_step(mut g: Game, i: u64, gx: i64, gy: i64, appr: i64, conflict: bool) -> (i64, i64, i64, bool) {
+    let (ox, oy) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let opts = g.steps(i, conflict)
+    let (bx, by, bf): (i64, i64, i64) = (ox, oy, 0)
+    let bd = dist2(ox, oy, gx, gy)
+    let found = false
+    let cnt: i64 = 0
+    let n = opts.len().to_i64()
+    for (a, b, f) in opts {
+        if appr != 0 && f & 3 == 0 {
+            let skip = false
+            for j in 0..4i64 { let p = g.lvl.mons[i].track[j.to_u64()]; if p.x == a && p.y == b && g.rn2(max(4 * (n - j), 1)) != 0 { skip = true; break } }
+            if skip { continue }
+        }
+        let d = dist2(a, b, gx, gy)
+        let near = d < bd
+        if appr == 1 && near || appr == - 1 && !near { bx = a; by = b; bf = f; bd = d; found = true }
+        else if appr == 0 { cnt += 1; if g.one(cnt) { bx = a; by = b; bf = f; bd = d; found = true } }
+        else if !found { bx = a; by = b; bf = f; bd = d; found = true }
+    }
+    (bx, by, bf, found)
+}
+/// Steps onto a square: doors, digging, traps and things to pick up. Returns 1, or 2 if it died.
+fn Game.arrive(mut g: Game, i: u64, nx: i64, ny: i64, fl: i64) -> i64 fails { Stop } {
+    let m = g.lvl.mons[i].num
+    let seen = g.sees_mon(i) || g.cansee(nx, ny)
+    let n = g.Mon_nam(i)
+    let t = g.typ(nx, ny)
+    if fl & 8 != 0 && t < k.POOL {
+        if is_wall(t) && g.one(5) && !g.cansee(nx, ny) { g.hear("crashing rock.") }
+        g.set_typ(nx, ny, if t == k.STONE || t == k.SCORR { k.CORR } else if g.lvl.maze { k.ROOM } else if t == k.TREE { k.ROOM } else { k.DOOR })
+        g.set_flags(nx, ny, 0)
+    }
+    if t == k.DOOR && !phaser(m) && g.door_shut(nx, ny) {
+        let f = g.flags(nx, ny)
+        let trapped = has(f, k.D_TRAPPED)
+        if f1(m, k.M1_AMORPHOUS) || is_whirly(m) { if seen { g.pline("$n ${if m == k.PM_FOG_CLOUD || t == k.PM_YELLOW_LIGHT { "flows" } else { "oozes" }} under the door.") } }
+        else if trapped { g.set_flags(nx, ny, k.D_NODOOR); if seen { g.pline("KABOOM!! You see a door explode.") } else { g.hear("a distant explosion.") }; g.lvl.mons[i].stun = true; g.lvl.mons[i].hp -= g.rnd(15); if g.lvl.mons[i].hp <= 0 { g.mon_killed(i, "")?; return 2 } }
+        else if has(f, k.D_LOCKED) && f2(m, k.M2_GIANT) { g.set_flags(nx, ny, k.D_BROKEN); if seen { g.pline("You see a door crash open.") } else { g.hear("a door crash open.") } }
+        else if has(f, k.D_LOCKED) { g.set_flags(nx, ny, k.D_ISOPEN); if seen { g.pline("You see a door unlock and open.") } else { g.hear("a door unlock and open.") } }
+        else { g.set_flags(nx, ny, k.D_ISOPEN); if seen { g.pline("You see a door open.") } else if g.udist(nx, ny) < 100 { g.hear("a door open.") } }
+    }
+    let tr = g.lvl.mons[i].track.clone()
+    g.lvl.mons[i].track = [Pos { x: g.lvl.mons[i].x, y: g.lvl.mons[i].y }, tr[0], tr[1], tr[2]]
+    let (ox, oy) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let tn = g.lvl.mons[i].tail.len()
+    if tn > 0 { for j in 0..tn - 1 { g.lvl.mons[i].tail[tn - 1 - j] = g.lvl.mons[i].tail[tn - 2 - j] }; g.lvl.mons[i].tail[0] = Pos { x: ox, y: oy } }
+    g.lvl.mons[i].x = nx
+    g.lvl.mons[i].y = ny
+    g.lvl.mons[i].hidden = false
+    if emits_light(m) > 0 { g.vision_stale = true }
+    if g.trap_at(nx, ny) is .Some(_) { g.mon_trap(i)?; if i >= g.lvl.mons.len() || g.lvl.mons[i].hp <= 0 { return 2 }; if g.lvl.mons[i].x != nx || g.lvl.mons[i].y != ny { return 1 } }
+    // Pick things up.
+    if !(g.in_shop(nx, ny) && g.lvl.mons[i].peaceful) && !g.lvl.sokoban && g.lvl.mons[i].tame == 0 && g.lvl.mons[i].shk is .None {
+        for j in g.objs_at(nx, ny) {
+            if j >= g.lvl.objs.len() || !g.wants(g.lvl.mons[i], g.lvl.objs[j]) { continue }
+            if m == k.PM_RUST_MONSTER || m == k.PM_ROCK_MOLE || m == k.PM_GELATINOUS_CUBE { let o = g.lift(j); if seen { g.pline("$n eats ${g.aname(o)}!") }; g.lvl.mons[i].eating = o.weight() / 10; break }
+            let o = g.lift(j)
+            if seen { g.pline("$n picks up ${g.aname(o)}.") }
+            mon_take(mut g.lvl.mons[i], move o)
+            let w = std.mem.replace(mut g.lvl.mons[i], Mon {}); g.dress_monster(mut w); g.lvl.mons[i] = move w
+            break
+        }
+    }
+    if f1(m, k.M1_CONCEAL) && g.top_obj(nx, ny) is .Some(_) && !next2(nx, ny, g.u.x, g.u.y) || mt(m).sym == k.S_EEL && g.is_pool(nx, ny) && !next2(nx, ny, g.u.x, g.u.y) { g.lvl.mons[i].hidden = true }
+    1
+}
+/// Whether a monster would go out of its way for something.
+fn Game.wants(g: Game, m: Mon, o: Obj) -> bool {
+    let n = m.num
+    if o.otyp == k.BOULDER { return f2(n, k.M2_ROCKTHROW) && m.inv.len() < 4 && !g.lvl.sokoban }
+    if n == k.PM_RUST_MONSTER { return o.is_metal() && o.otyp != k.HEAVY_IRON_BALL && !o.proof }
+    if n == k.PM_ROCK_MOLE { return o.is_metal() || o.cls == k.GEM_CLASS && o.otyp != k.LOADSTONE }
+    if n == k.PM_GELATINOUS_CUBE { return o.is_organic() && !(o.otyp == k.CORPSE && o.mnum >= 0 && touch_petrifies(o.mnum)) && o.art == 0 }
+    if m.inv.len() > 25 || nohands(n) && o.cls != k.COIN_CLASS { return false }
+    if o.otyp == k.CORPSE || o.otyp == k.STATUE || o.weight() > 400 || o.otyp == k.SCR_SCARE_MONSTER { return false }
+    f2(n, k.M2_GREEDY) && o.cls == k.COIN_CLASS || f2(n, k.M2_JEWELS) && o.cls == k.GEM_CLASS && o.t().mat != k.MINERAL || f2(n, k.M2_COLLECT) && (o.cls == k.WEAPON_CLASS || o.cls == k.ARMOR_CLASS || o.cls == k.GEM_CLASS && o.otyp < k.LUCKSTONE || o.cls == k.FOOD_CLASS && o.otyp != k.CORPSE) || f2(n, k.M2_MAGIC) && (o.cls == k.AMULET_CLASS || o.cls == k.POTION_CLASS || o.cls == k.SCROLL_CLASS || o.cls == k.WAND_CLASS || o.cls == k.RING_CLASS || o.cls == k.SPBOOK_CLASS)
+}
+/// Follows the hero's recent footsteps.
+fn Game.track(g: Game, x: i64, y: i64) -> Option<Pos> {
+    let n = g.steps_taken.len()
+    for j in 0..n { let p = g.steps_taken[n - 1 - j]; let d = distmin(x, y, p.x, p.y); if d <= 1 { return if d == 0 { .None } else { .Some(p) } } }
+    .None
+}
+/// Puts a monster right beside the hero.
+pub fn Game.near_hero(mut g: Game, i: u64) { if g.near_spot(g.u.x, g.u.y, g.lvl.mons[i].num) is .Some(p) { g.put_mon(i, p.x, p.y) } }
+
+fn Game.priest_move(mut g: Game, i: u64) -> i64 {
+    let Some(p) = g.lvl.mons[i].priest else { return 0 }
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let (gx, gy) = (p.pos.x + g.rn1(3, - 1), p.pos.y + g.rn1(3, - 1))
+    let (a, b, f, ok) = g.pick_step(i, gx, gy, 1, false)
+    if ok && f & 3 == 0 && !(a == p.pos.x && b == p.pos.y) && g.inside(a, b) == p.room && dist2(a, b, gx, gy) <= dist2(x, y, gx, gy) { g.lvl.mons[i].x = a; g.lvl.mons[i].y = b; return 1 }
+    0
+}
+
+// ---- pets -------------------------------------------------------------------------------
+
+pub const FOOD_BEST: i64 = 0
+pub const FOOD_CAD: i64 = 1
+pub const FOOD_OK: i64 = 2
+pub const FOOD_MAN: i64 = 3
+pub const FOOD_NO: i64 = 4
+pub const FOOD_BAD: i64 = 5
+/// How a pet rates something as food.
+pub fn dogfood(m: Mon, o: Obj) -> i64 {
+    let n = m.num
+    let meat = f1(n, k.M1_CARNIVORE)
+    let veg = f1(n, k.M1_HERBIVORE)
+    let starving = if m.edog is .Some(e) { e.starved } else { false }
+    if o.cls != k.FOOD_CLASS {
+        if o.otyp == k.AMULET_OF_STRANGULATION || o.otyp == k.RIN_SLOW_DIGESTION { return FOOD_BAD }
+        if n == k.PM_RUST_MONSTER && o.is_metal() || n == k.PM_ROCK_MOLE && o.is_metal() { return FOOD_OK }
+        if n == k.PM_GELATINOUS_CUBE && o.is_organic() { return FOOD_OK }
+        return if o.cursed || o.cls == k.ROCK_CLASS || o.cls == k.BALL_CLASS { FOOD_BAD } else { FOOD_NO }
+    }
+    let c = o.mnum
+    match o.otyp {
+        k.TRIPE_RATION | k.MEATBALL | k.MEAT_RING | k.MEAT_STICK | k.ENORMOUS_MEATBALL => if meat { FOOD_BEST } else { FOOD_MAN },
+        k.EGG => if c >= 0 && touch_petrifies(c) && !m.resist_type(k.STONE_RES) { FOOD_BAD } else if meat { FOOD_CAD } else { FOOD_MAN },
+        k.CORPSE => {
+            if o.age + 50 <= - 1 { return FOOD_BAD }
+            if c >= 0 && (touch_petrifies(c) && !m.resist_type(k.STONE_RES) || is_rider(c)) { return FOOD_BAD }
+            if c >= 0 && f1(c, k.M1_POIS) && !m.resist_type(k.POISON_RES) || c >= 0 && f1(c, k.M1_ACID) && !m.resist_type(k.ACID_RES) { return FOOD_BAD }
+            if c == n && !(mt(n).sym == k.S_KOBOLD || mt(n).sym == k.S_ORC || mt(n).sym == k.S_OGRE) { return if starving { FOOD_OK } else { FOOD_NO } }
+            if meat { FOOD_CAD } else { FOOD_MAN }
+        }
+        k.CLOVE_OF_GARLIC => if undead(n) { FOOD_BAD } else if veg { FOOD_OK } else { FOOD_MAN },
+        k.TIN => if n == k.PM_RUST_MONSTER { FOOD_OK } else { FOOD_MAN },
+        k.APPLE | k.CARROT => if veg { FOOD_BEST } else if starving { FOOD_OK } else { FOOD_MAN },
+        k.BANANA => if mt(n).sym == k.S_YETI && veg { FOOD_BEST } else if veg { FOOD_OK } else { FOOD_MAN },
+        _ => if o.otyp > k.CLOVE_OF_GARLIC { if meat { FOOD_OK } else { FOOD_MAN } } else if veg { FOOD_OK } else { FOOD_MAN },
+    }
+}
+pub fn dogfood_ok(m: Mon, o: Obj) -> bool { dogfood(m, o) <= FOOD_OK && o.cls == k.FOOD_CLASS }
+/// Throwing this at that monster could win it over.
+pub fn befriend(o: Obj, m: i64) -> bool { o.cls == k.FOOD_CLASS && is_domestic(m) && dogfood(Mon { num: m }, o) <= FOOD_OK || o.otyp == k.BANANA && (m == k.PM_MONKEY || m == k.PM_APE) }
+pub fn Game.tame_with_food(mut g: Game, i: u64, move o: Obj) -> bool fails { Stop } {
+    if g.lvl.mons[i].tame > 0 {
+        if g.lvl.mons[i].eating > 0 || dogfood(g.lvl.mons[i], o) > FOOD_OK { let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y); g.drop_at(move o, x, y); return true }
+        g.pline("${cap(g.y_mon(i))} devours ${g.tname(o)}.")
+        g.pet_eats(i, o)
+        return true
+    }
+    g.tame(i)
+    if g.lvl.mons[i].tame > 0 { g.good("${cap(g.y_mon(i))} devours ${g.tname(o)}."); g.pet_eats(i, o) } else { let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y); g.drop_at(move o, x, y) }
+    true
+}
+/// Tries to make a monster the hero's pet.
+pub fn Game.tame(mut g: Game, i: u64) {
+    let m = g.lvl.mons[i].num
+    g.lvl.mons[i].sleeping = false
+    if m == k.PM_WIZARD_OF_YENDOR || m == k.PM_MEDUSA || has(g.habits(m), k.M3_WANTSARTI) || g.lvl.mons[i].shk is .Some(_) || g.lvl.mons[i].guard || g.lvl.mons[i].priest is .Some(_) || g.lvl.mons[i].minion || g.station(m) == k.MS_LEADER || g.station(m) == k.MS_GUARDIAN || demon(m) || f2(m, k.M2_HUMAN) && !undead(m) { if !(g.lvl.mons[i].shk is .Some(_)) { g.lvl.mons[i].peaceful = true }; return }
+    g.lvl.mons[i].flee = false
+    g.lvl.mons[i].fleetim = 0
+    g.lvl.mons[i].peaceful = true
+    if g.u.stuck == g.lvl.mons[i].id && !g.u.swallowed { g.u.stuck = 0 }
+    if g.lvl.mons[i].tame == 0 { g.lvl.mons[i].tame = if is_domestic(m) { 10 } else { 5 } }
+    if g.lvl.mons[i].edog is .None { g.lvl.mons[i].edog = .Some(Edog { hungrytime: g.moves + 1000, apport: g.acurr(k.A_CHA), whistle: 0 }) }
+}
+pub fn Game.abuse_pet(mut g: Game, i: u64) {
+    if g.lvl.mons[i].tame == 0 { return }
+    g.lvl.mons[i].tame -= 1
+    if g.lvl.mons[i].edog is .Some(e) { let f = e; f.abuse += 1; g.lvl.mons[i].edog = .Some(f) }
+    if g.lvl.mons[i].tame == 0 { g.lvl.mons[i].peaceful = false; g.lvl.mons[i].edog = .None; if g.sees_mon(i) { g.bad("${g.Mon_nam(i)} no longer trusts you!") } } else if g.sees_mon(i) { g.pline("${cap(g.y_mon(i))} ${if g.lvl.mons[i].tame < 5 { "growls" } else { "yelps" }}!") }
+}
+fn Game.pet_eats(mut g: Game, i: u64, o: Obj) {
+    let Some(e) = g.lvl.mons[i].edog else { return }
+    let f = e
+    if f.hungrytime < g.moves { f.hungrytime = g.moves }
+    let big_ = mt(g.lvl.mons[i].num).siz
+    let nut = (if o.otyp == k.CORPSE && o.mnum >= 0 { mt(o.mnum).nut } else { o.t().nut }) * (match big_ { k.MZ_TINY => 8, k.MZ_SMALL => 6, k.MZ_MEDIUM => 5, k.MZ_LARGE => 4, k.MZ_HUGE => 3, _ => 2 })
+    f.hungrytime += nut
+    if f.starved { f.starved = false; g.lvl.mons[i].hpmax = max(g.lvl.mons[i].hpmax, 3) }
+    g.lvl.mons[i].eating = if o.otyp == k.CORPSE && o.mnum >= 0 { 3 + mt(o.mnum).wt / 64 } else { o.t().delay }
+    g.lvl.mons[i].conf = false
+    if g.lvl.mons[i].tame < 20 { g.lvl.mons[i].tame += 1 }
+    g.lvl.mons[i].flee = false
+    g.lvl.mons[i].edog = .Some(f)
+    if o.otyp == k.LUMP_OF_ROYAL_JELLY && g.lvl.mons[i].num == k.PM_KILLER_BEE { g.lvl.mons[i].num = k.PM_QUEEN_BEE }
+}
+fn Game.pet_hunger(mut g: Game, i: u64) -> bool fails { Stop } {
+    let Some(e) = g.lvl.mons[i].edog else { return false }
+    if g.moves <= e.hungrytime + 500 { return false }
+    let f = e
+    if !f1(g.lvl.mons[i].num, k.M1_CARNIVORE) && !f1(g.lvl.mons[i].num, k.M1_HERBIVORE) { f.hungrytime = g.moves + 500; g.lvl.mons[i].edog = .Some(f); return false }
+    if !f.starved {
+        g.lvl.mons[i].conf = true
+        f.starved = true
+        g.lvl.mons[i].edog = .Some(f)
+        g.lvl.mons[i].hpmax = g.lvl.mons[i].hpmax / 3
+        if g.lvl.mons[i].hp > g.lvl.mons[i].hpmax { g.lvl.mons[i].hp = g.lvl.mons[i].hpmax }
+        if g.lvl.mons[i].hp > 0 { if g.sees_mon(i) { g.bad("${cap(g.y_mon(i))} is confused from hunger.") } else { g.pline("You feel worried about ${g.mon_nam_known(i)}.") }; return false }
+    } else if g.moves < e.hungrytime + 750 { return false }
+    if g.sees_mon(i) { g.bad("${cap(g.y_mon(i))} starves.") } else { g.pline("You have a sad feeling for a moment, then it passes.") }
+    if g.mon_dead(i) { g.leave_corpse(i)?; g.lvl.mons[i].hp = - 9999 }
+    true
+}
+/// A pet's move: eat, fetch, follow and fight.
+fn Game.pet_move(mut g: Game, i: u64, conflict: bool) -> i64 fails { Stop } {
+    if g.pet_hunger(i)? { return 2 }
+    let (ox, oy) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let e = g.lvl.mons[i].edog ?? Edog { hungrytime: g.moves + 1000 }
+    let hungry = g.moves > e.hungrytime
+    let ud = g.udist(ox, oy)
+    // Under its feet: eat, drop or pick up.
+    let droppables: Vec<u64> = []
+    for j in 0..g.lvl.mons[i].inv.len() { let o = g.lvl.mons[i].inv[j].worn == 0 && g.lvl.mons[i].inv[j].id != g.lvl.mons[i].wielded; if o && !g.lvl.mons[i].inv[j].is_pick() { droppables.push(j) } }
+    if droppables.len() > 0 {
+        if ud <= 2 && g.rn2(ud + 1) == 0 || g.rn2(e.apport.abs() + 1) == 0 && g.one(10) {
+            let o = take_at(mut g.lvl.mons[i].inv, droppables[0])
+            if g.cansee(ox, oy) { g.pline("${cap(g.y_mon(i))} drops ${g.aname(o)}.") }
+            g.drop_at(move o, ox, oy)
+            let f = e
+            if f.apport > 1 { f.apport -= 1 }
+            f.dropdist = ud
+            f.droptime = g.moves
+            g.lvl.mons[i].edog = .Some(f)
+            return 0
+        }
+    } else {
+        for j in g.objs_at(ox, oy) {
+            let q = dogfood(g.lvl.mons[i], g.lvl.objs[j])
+            if q <= FOOD_CAD || hungry && q <= FOOD_OK {
+                let o = g.lift(j)
+                if o.quan > 1 { let one = g.split(mut o, 1); g.place(move o, ox, oy); o = move one }
+                if g.cansee(ox, oy) || g.sees_mon(i) { g.pline("${cap(g.y_mon(i))} eats ${g.aname(o)}.") }
+                g.pet_eats(i, o)
+                return 1
+            }
+            if !nohands(g.lvl.mons[i].num) || g.lvl.objs[j].weight() < 60 {
+                if g.lvl.objs[j].cls != k.ROCK_CLASS && q < FOOD_BAD && !g.lvl.objs[j].cursed && g.lvl.objs[j].weight() < mt(g.lvl.mons[i].num).wt / 2 && g.rn2(20) < e.apport + 3 && (g.rn2(max(ud, 1)) != 0 || g.one(max(e.apport, 1))) && ud > 0 {
+                    let o = g.lift(j)
+                    if g.cansee(ox, oy) { g.pline("${cap(g.y_mon(i))} picks up ${g.aname(o)}.") }
+                    mon_take(mut g.lvl.mons[i], move o)
+                    if armed(g.lvl.mons[i].num) { let w = std.mem.replace(mut g.lvl.mons[i], Mon {}); g.dress_monster(mut w); g.lvl.mons[i] = move w }
+                    return 0
+                }
+            }
+        }
+    }
+    // Where to?
+    let (gx, gy) = (g.u.x, g.u.y)
+    let gt = FOOD_NO
+    for o in g.lvl.objs {
+        if distmin(o.x, o.y, ox, oy) > 8 || o.cls != k.FOOD_CLASS && o.quan > 0 && gt < FOOD_NO { continue }
+        let q = dogfood(g.lvl.mons[i], o)
+        if q < gt && (hungry || q <= FOOD_CAD) && g.clear_path(ox, oy, o.x, o.y) && !(is_liquidish(g.typ(o.x, o.y))) { gx = o.x; gy = o.y; gt = q }
+    }
+    let appr: i64 = if g.lvl.mons[i].conf { 0 } else { 1 }
+    if gt == FOOD_NO {
+        if ud >= 9 { appr = 1 } else if g.lvl.mons[i].flee { appr = - 1 } else { appr = 0 }
+        if appr == 0 { if ud > 1 && (!is_room(g.typ(g.u.x, g.u.y)) || g.one(4) || e.whistle > 0 && g.moves < e.whistle + 5) { appr = 1 }; if g.u.x == ox && g.u.y == oy { appr = 0 }; for o in g.inv { if appr == 0 && o.cls == k.FOOD_CLASS && dogfood(g.lvl.mons[i], o) == FOOD_BEST { appr = 1 } } }
+        if appr == 1 && !g.couldsee(ox, oy) { if g.track(ox, oy) is .Some(p) { gx = p.x; gy = p.y } }
+    }
+    if g.lvl.mons[i].leashed && ud > 4 { appr = 1 }
+    if g.lvl.mons[i].conf { appr = 0 }
+    let opts = g.steps(i, conflict)
+    let lev = g.lvl.mons[i].lev
+    let ranged_ok = g.lvl.mons[i].hp * 4 >= g.lvl.mons[i].hpmax
+    let (bx, by, bf): (i64, i64, i64) = (ox, oy, 0)
+    let bd = dist2(ox, oy, gx, gy)
+    let found = false
+    let cnt: i64 = 0
+    for (a, b, f) in opts {
+        if f & 1 != 0 { if !conflict { continue }; g.guess_hero(i); g.attack_hero(i)?; return 3 }
+        if f & 2 != 0 {
+            let Some(j) = g.mon_at(a, b) else { continue }
+            let o = g.lvl.mons[j].num
+            let risky = g.lvl.mons[j].lev >= lev + 2 || o == k.PM_FLOATING_EYE && g.rn2(10) != 0 && !f1(g.lvl.mons[i].num, k.M1_NOEYES) && !g.lvl.mons[i].blind() || o == k.PM_GELATINOUS_CUBE && g.rn2(10) != 0 || touch_petrifies(o) && !g.lvl.mons[i].resist_type(k.STONE_RES) || g.lvl.mons[j].peaceful && !conflict || !ranged_ok
+            if risky || g.lvl.mons[j].shk is .Some(_) { continue }
+            let st = g.mon_vs_mon(i, j)?
+            if st & 2 != 0 { return 2 }
+            if g.lvl.mons[j].hp > 0 && g.rn2(4) != 0 && g.lvl.mons[j].can_move() { let back = g.mon_vs_mon(j, i)?; if back & 1 != 0 { return 2 } }
+            return 3
+        }
+        if f & 4 != 0 { if g.trap_at(a, b) is .Some(q) { if g.lvl.traps[q].seen && g.rn2(40) != 0 { continue } } }
+        // Cursed things are stepped over only with reluctance.
+        let bad = false
+        for q in g.objs_at(a, b) { if g.lvl.objs[q].cursed && dogfood(g.lvl.mons[i], g.lvl.objs[q]) > FOOD_CAD && g.rn2(13) != 0 { bad = true } }
+        if bad { continue }
+        let skip = false
+        if ud >= 5 { for j in 0..4i64 { let p = g.lvl.mons[i].track[j.to_u64()]; if p.x == a && p.y == b && g.rn2(max(4 * (4 - j), 1)) != 0 { skip = true; break } } }
+        if skip { continue }
+        let d = dist2(a, b, gx, gy)
+        let gain = (bd - d) * appr
+        cnt += 1
+        if gain > 0 || gain == 0 && g.one(cnt) { bx = a; by = b; bf = f; bd = d; found = true; if gain > 0 { cnt = 0 } }
+        else if appr == 0 && g.one(cnt) { bx = a; by = b; bf = f; found = true }
+    }
+    if !found { return 0 }
+    if g.lvl.mons[i].leashed && dist2(bx, by, g.u.x, g.u.y) > 16 { return 0 }
+    g.arrive(i, bx, by, bf)?
+}
+fn is_liquidish(t: i64) -> bool { t == k.POOL || t == k.MOAT || t == k.LAVAPOOL || t == k.WATER }
+
+// ---- shape changers ---------------------------------------------------------------------
+
+fn Game.were_change(mut g: Game, i: u64) {
+    let m = g.lvl.mons[i].num
+    let human = mt(m).sym == k.S_HUMAN
+    let night = g.is_night()
+    if human && !g.prop(k.PROT_FROM_SHAPE_CHANGERS) && g.one(if night { if g.moon == 4 { 3 } else { 30 } } else if g.moon == 4 { 10 } else { 50 }) {
+        g.flip_were(i)
+        if !g.deaf() && !g.cansee(g.lvl.mons[i].x, g.lvl.mons[i].y) { g.hear("a ${match m { k.PM_HUMAN_WERERAT => "", k.PM_HUMAN_WEREJACKAL => "jackal", _ => "wolf" }} howling at the moon.".replace("a  howling", "something howling")) }
+    } else if !human && g.one(30) { g.flip_were(i) }
+}
+pub fn were_partner(m: i64) -> i64 { match m { k.PM_WERERAT => k.PM_HUMAN_WERERAT, k.PM_HUMAN_WERERAT => k.PM_WERERAT, k.PM_WEREJACKAL => k.PM_HUMAN_WEREJACKAL, k.PM_HUMAN_WEREJACKAL => k.PM_WEREJACKAL, k.PM_WEREWOLF => k.PM_HUMAN_WEREWOLF, k.PM_HUMAN_WEREWOLF => k.PM_WEREWOLF, _ => m } }
+pub fn Game.flip_were(mut g: Game, i: u64) {
+    let n = were_partner(g.lvl.mons[i].num)
+    if g.sees_mon(i) && !g.hallu() { g.pline("${g.Mon_nam(i)} changes into ${if humanoid(n) { "a human" } else { an(mname(n)) }}.") }
+    g.lvl.mons[i].num = n
+    g.lvl.mons[i].sleeping = false
+    g.lvl.mons[i].frozen = 0
+    g.lvl.mons[i].hp = min(g.lvl.mons[i].hp + (g.lvl.mons[i].hpmax - g.lvl.mons[i].hp) / 4, g.lvl.mons[i].hpmax)
+}
+/// Chameleons and vampires take another form.
+fn Game.shift_shape(mut g: Game, i: u64) {
+    if g.lvl.mons[i].cancelled || g.prop(k.PROT_FROM_SHAPE_CHANGERS) { return }
+    let c = g.lvl.mons[i].cham
+    let n: i64 = - 1
+    if is_vampire(c) {
+        if g.lvl.mons[i].num != c { if g.lvl.mons[i].hp > (g.lvl.mons[i].hpmax + 5) / 6 && g.rn2(4) != 0 { return }; n = c }
+        else { return }
+    } else if c == k.PM_DOPPELGANGER { n = if g.one(7) { g.mkclass(k.S_NYMPH, 0) } else if g.one(5) { g.rn1(13, k.PM_ARCHEOLOGIST) } else { g.rndmonnum() } }
+    else if c == k.PM_CHAMELEON { n = if g.one(3) { g.rn1(k.PM_LIZARD - k.PM_NEWT + 1, k.PM_NEWT) } else { g.rndmonnum() } }
+    else { n = g.rndmonnum() }
+    if n >= 0 && n != g.lvl.mons[i].num { let _ = g.new_form(i, n, true) }
+}
+/// Gives a monster another body. Returns false if it could not change.
+pub fn Game.new_form(mut g: Game, i: u64, n0: i64, msg: bool) -> bool {
+    let n = n0
+    if n < 0 { for _ in 0..100 { n = g.rn2(k.NUMMONS); if !unique(n) && !is_rider(n) && !f2(n, k.M2_NOPOLY) && g.vit[n.to_u64()].gone & k.G_GENOD == 0 { break }; n = - 1 } }
+    if n < 0 || n == g.lvl.mons[i].num || g.vit[n.to_u64()].gone & k.G_GENOD != 0 { return false }
+    let see = g.sees_mon(i)
+    let old = g.Mon_nam(i)
+    let lev = mt(g.lvl.mons[i].num).lvl
+    let hp = g.lvl.mons[i].hp
+    let hm = max(g.lvl.mons[i].hpmax, 1)
+    let _ = lev
+    let l = g.adj_lev(n)
+    g.lvl.mons[i].num = n
+    g.lvl.mons[i].lev = l
+    let w = std.mem.replace(mut g.lvl.mons[i], Mon {})
+    g.set_hp(mut w)
+    w.hp = max(w.hpmax * hp / hm, 1)
+    w.ap = 0
+    w.hidden = false
+    w.tail = []
+    if !has_wearable(n) { for j in 0..w.inv.len() { w.inv[j].worn = 0 } }
+    if !armed(n) { w.wielded = 0 }
+    if f2(n, k.M2_FEMALE) { w.female = true } else if f2(n, k.M2_MALE) { w.female = false }
+    g.lvl.mons[i] = move w
+    if msg && see { let nn = if g.sees_mon(i) { g.a_mon(i) } else { "something unseen" }; g.pline("$old turns into $nn!") }
+    if g.u.stuck == g.lvl.mons[i].id && !has_attack(n, k.AT_HUGS) && !has_attack(n, k.AT_ENGL) { if g.u.swallowed { g.expel(i) }; g.u.stuck = 0 }
+    true
+}
+fn has_wearable(n: i64) -> bool { can_wear(n) }
+
+/// The Wizard and other covetous monsters appear beside what they want.
+fn Game.covet(mut g: Game, i: u64) -> bool fails { Stop } {
+    let m = g.lvl.mons[i].num
+    if g.lvl.mons[i].peaceful || !g.can_teleport_here() && m != k.PM_WIZARD_OF_YENDOR { return false }
+    let f = g.habits(m)
+    let hurt = g.lvl.mons[i].hp * 3 < g.lvl.mons[i].hpmax
+    if hurt {
+        // Retreat to the stairs and heal.
+        if g.stair_dir(true) is .Some(s) {
+            if g.lvl.mons[i].x != s.x || g.lvl.mons[i].y != s.y { if g.mon_at(s.x, s.y) is .None && !(g.u.x == s.x && g.u.y == s.y) { g.put_mon(i, s.x, s.y) } }
+        }
+        if g.udist(g.lvl.mons[i].x, g.lvl.mons[i].y) > 64 || g.one(3) { g.lvl.mons[i].hp = min(g.lvl.mons[i].hp + g.rnd(8), g.lvl.mons[i].hpmax); return true }
+        return false
+    }
+    let hero = has(f, k.M3_WANTSAMUL) && g.u.amulet || has(f, k.M3_WANTSBOOK) && g.u.book || has(f, k.M3_WANTSBELL) && g.u.bell || has(f, k.M3_WANTSCAND) && g.u.menorah || has(f, k.M3_WANTSARTI) && g.u.questart
+    if hero && !next2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) && (m == k.PM_WIZARD_OF_YENDOR || g.one(4)) { g.near_hero(i); return false }
+    for j in 0..g.lvl.objs.len() {
+        let o = g.lvl.objs[j].otyp
+        let want = has(f, k.M3_WANTSAMUL) && o == k.AMULET_OF_YENDOR || has(f, k.M3_WANTSBOOK) && o == k.SPE_BOOK_OF_THE_DEAD || has(f, k.M3_WANTSBELL) && o == k.BELL_OF_OPENING || has(f, k.M3_WANTSCAND) && o == k.CANDELABRUM_OF_INVOCATION
+        if want {
+            let (x, y) = (g.lvl.objs[j].x, g.lvl.objs[j].y)
+            if x == g.u.x && y == g.u.y || g.mon_at(x, y) is .Some(_) { return false }
+            g.put_mon(i, x, y)
+            let q = g.lift(j)
+            if g.cansee(x, y) { g.pline("${g.Mon_nam(i)} picks up ${g.tname(q)}.") }
+            mon_take(mut g.lvl.mons[i], move q)
+            return true
+        }
+    }
+    false
+}
+fn Game.demand_bribe(mut g: Game, i: u64) fails { Stop } {
+    if g.wields_art(k.ART_EXCALIBUR) || g.wields_art(k.ART_DEMONBANE) { g.pline("${g.Mon_nam(i)} looks very angry."); g.lvl.mons[i].peaceful = false; return }
+    if g.lvl.mons[i].spec_used > 0 { return }
+    let cash = g.gold()
+    let want = cash * (g.rnd(80) + 20 * g.lvl.mons[i].lev) / (100 * (1 + (if sgn(g.u.align) == sgn(mt(g.lvl.mons[i].num).aln) { 1 } else { 0 })))
+    if want == 0 || g.deaf() { g.lvl.mons[i].peaceful = false; return }
+    g.interrupt()
+    let s = g.getlin("${g.Mon_nam(i)} demands $want zorkmids for safe passage. How much will you offer?")?
+    let n = clamp(std.num.parse_i64(s.trim()) ?? 0, 0, cash)
+    let paid = g.take_gold(n)
+    if paid > 0 { let o = g.mksobj(k.GOLD_PIECE, false, false); o.quan = paid; mon_take(mut g.lvl.mons[i], move o) }
+    if n >= want { g.good("${g.Mon_nam(i)} vanishes, laughing about cowardly mortals."); let _ = g.mon_leaves(i) }
+    else if n > 0 && g.rnd(5 * g.acurr(k.A_CHA)) > want - n { g.good("${g.Mon_nam(i)} scowls at you menacingly, then vanishes."); let _ = g.mon_leaves(i) }
+    else { g.bad("${g.Mon_nam(i)} gets angry..."); g.lvl.mons[i].peaceful = false; g.lvl.mons[i].spec_used = 5 }
+}
+/// Removes a monster from the level without killing it.
+pub fn Game.mon_leaves(mut g: Game, i: u64) -> bool { if g.u.stuck == g.lvl.mons[i].id { if g.u.swallowed { g.expel(i) }; g.u.stuck = 0 }; g.lvl.mons[i].hp = - 9999; g.vision_stale = true; true }
+
+// ---- monsters using things --------------------------------------------------------------
+
+fn find_item(m: Mon, otyp: i64) -> Option<u64> { for j in 0..m.inv.len() { if m.inv[j].otyp == otyp && (m.inv[j].cls != k.WAND_CLASS || m.inv[j].spe > 0) { return .Some(j) } }; .None }
+fn Game.mon_uses(mut g: Game, i: u64, j: u64) -> Obj {
+    if g.lvl.mons[i].inv[j].cls == k.WAND_CLASS { g.lvl.mons[i].inv[j].spe -= 1; return g.lvl.mons[i].inv[j].clone() }
+    if g.lvl.mons[i].inv[j].quan > 1 { let o = std.mem.replace(mut g.lvl.mons[i].inv[j], Obj {}); let one = g.split(mut o, 1); g.lvl.mons[i].inv[j] = move o; return one }
+    take_at(mut g.lvl.mons[i].inv, j)
+}
+/// Heals, escapes or calls for help when badly hurt. True if the turn is spent.
+fn Game.use_defensive(mut g: Game, i: u64) -> bool fails { Stop } {
+    let m = g.lvl.mons[i].num
+    if f1(m, k.M1_ANIMAL) || mindless(m) || g.lvl.mons[i].tame > 0 && g.lvl.mons[i].hp * 3 >= g.lvl.mons[i].hpmax { return false }
+    if dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.lvl.mons[i].mux, g.lvl.mons[i].muy) > 625 || g.u.swallowed && g.u.stuck == g.lvl.mons[i].id { return false }
+    if (g.lvl.mons[i].conf || g.lvl.mons[i].stun || g.lvl.mons[i].blinded > 0) && mt(m).sym == k.S_UNICORN { g.lvl.mons[i].conf = false; g.lvl.mons[i].stun = false; g.lvl.mons[i].blinded = 0; if g.sees_mon(i) { g.pline("The tip of ${s_suffix(g.mon_nam(i))} horn glows!") }; return true }
+    let frac = if g.u.level < 10 { 5 } else if g.u.level < 14 { 4 } else { 3 }
+    if g.lvl.mons[i].hp >= g.lvl.mons[i].hpmax || g.lvl.mons[i].hp >= 10 && g.lvl.mons[i].hp * frac >= g.lvl.mons[i].hpmax { return false }
+    let see = g.sees_mon(i)
+    let n = g.Mon_nam(i)
+    for t in [k.POT_FULL_HEALING, k.POT_EXTRA_HEALING, k.POT_HEALING] {
+        if find_item(g.lvl.mons[i], t) is .Some(j) {
+            let o = g.mon_uses(i, j)
+            if see { g.pline("$n drinks ${g.aname(o)}!"); g.learn(t) }
+            let h = if t == k.POT_FULL_HEALING { g.lvl.mons[i].hpmax } else if t == k.POT_EXTRA_HEALING { g.d(6 + 2 * o.bcsign(), 8) } else { g.d(6 + 2 * o.bcsign(), 4) }
+            g.lvl.mons[i].hp += h
+            if g.lvl.mons[i].hp > g.lvl.mons[i].hpmax { g.lvl.mons[i].hpmax += if t == k.POT_HEALING { 1 } else if o.blessed { 5 } else { 2 }; g.lvl.mons[i].hp = g.lvl.mons[i].hpmax }
+            g.lvl.mons[i].blinded = 0
+            if see { g.pline("$n looks ${if t == k.POT_FULL_HEALING { "completely healed" } else if t == k.POT_EXTRA_HEALING { "much better" } else { "better" }}.") }
+            return true
+        }
+    }
+    if g.lvl.mons[i].peaceful || nohands(m) { return false }
+    g.lvl.mons[i].flee = true
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    if g.stair_at(x, y) is .Some(s) { if !(s.to.dnum == DN_PLANES) && g.lvl.mons[i].shk is .None && !g.lvl.mons[i].guard && g.lvl.mons[i].id != g.u.stuck { if see { g.pline("$n escapes ${if s.up { "up" } else { "down" }}stairs!") }; g.migrate(i, s.to, if s.up { 2 } else { 1 }); return true } }
+    if find_item(g.lvl.mons[i], k.WAN_DIGGING) is .Some(j) { if g.can_dig_down() && !is_furniture(g.typ(x, y)) && !g.is_liquid(x, y) && !g.lvl.mons[i].flies() { let _ = g.mon_uses(i, j); g.maketrap(x, y, k.HOLE); if see { g.pline("$n zaps a wand of digging!"); g.learn(k.WAN_DIGGING); g.pline("$n digs a hole through the floor... and falls through.") } else { g.hear("something crash through the floor.") }; let to = LevId { dnum: g.lvl.id.dnum, dlev: g.lvl.id.dlev + 1 }; g.migrate(i, to, 0); return true } }
+    if g.can_teleport_here() || g.lvl.mons[i].trapseen & (1 << (k.TELEP_TRAP - 1)) == 0 {
+        for t in [k.WAN_TELEPORTATION, k.SCR_TELEPORTATION] { if find_item(g.lvl.mons[i], t) is .Some(j) { if t == k.SCR_TELEPORTATION && g.lvl.mons[i].blind() { continue }; let _ = g.mon_uses(i, j); if see { g.pline(if t == k.WAN_TELEPORTATION { "$n zaps ${self_word(g.lvl.mons[i])} with a wand!" } else { "$n reads a scroll!" }) }; if g.lvl.noteleport { if see { g.pline("$n seems very disoriented for a moment.") }; g.lvl.mons[i].trapseen |= 1 << (k.TELEP_TRAP - 1) } else { let _ = g.rloc(i); if see && !g.sees_mon(i) { g.learn(t) } }; return true } }
+    }
+    for t in [k.WAN_CREATE_MONSTER, k.SCR_CREATE_MONSTER] { if find_item(g.lvl.mons[i], t) is .Some(j) { let _ = g.mon_uses(i, j); if see { g.pline(if t == k.WAN_CREATE_MONSTER { "$n zaps a wand!" } else { "$n reads a scroll!" }) }; let c = if t == k.SCR_CREATE_MONSTER && g.one(73) { g.rnd(4) + 1 } else { 1 }; for _ in 0..c { let _ = g.makemon(- 1, x, y, MM_ADJ) }; if see { g.learn(t) }; return true } }
+    false
+}
+fn Game.use_misc(mut g: Game, i: u64) -> bool {
+    let m = g.lvl.mons[i].num
+    if f1(m, k.M1_ANIMAL) || mindless(m) || dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, g.u.x, g.u.y) > 36 || g.lvl.mons[i].peaceful && !g.lvl.mons[i].invis && g.one(2) { return false }
+    let see = g.sees_mon(i)
+    let n = g.Mon_nam(i)
+    for t in [k.POT_GAIN_LEVEL, k.POT_INVISIBILITY, k.WAN_MAKE_INVISIBLE, k.WAN_SPEED_MONSTER, k.POT_SPEED, k.WAN_POLYMORPH, k.POT_POLYMORPH] {
+        let Some(j) = find_item(g.lvl.mons[i], t) else { continue }
+        if (t == k.POT_INVISIBILITY || t == k.WAN_MAKE_INVISIBLE) && (g.lvl.mons[i].invis || g.lvl.mons[i].cancelled || g.lvl.mons[i].peaceful) { continue }
+        if (t == k.WAN_SPEED_MONSTER || t == k.POT_SPEED) && g.lvl.mons[i].speed == 2 { continue }
+        if (t == k.WAN_POLYMORPH || t == k.POT_POLYMORPH) && (mt(m).diff >= 6 || g.lvl.mons[i].cham >= 0) { continue }
+        if t == k.POT_GAIN_LEVEL && g.lvl.mons[i].inv[j].cursed { continue }
+        let o = g.mon_uses(i, j)
+        if see { g.pline(if o.cls == k.WAND_CLASS { "$n zaps ${if g.lvl.mons[i].female { "her" } else { "him" }}self with ${g.aname(o)}!" } else { "$n drinks ${g.aname(o)}!" }) }
+        match t {
+            k.POT_GAIN_LEVEL => { if see { g.pline("$n seems more experienced."); g.learn(t) }; g.grow_up(i) }
+            k.POT_INVISIBILITY | k.WAN_MAKE_INVISIBLE => { g.lvl.mons[i].invis = true; g.lvl.mons[i].perminvis = true; if see { if g.sees_mon(i) { g.pline("${s_suffix(n)} body takes on a strange transparency.") } else { g.pline("Suddenly you cannot see ${g.mon_nam_known(i)}.") }; g.learn(t) } }
+            k.WAN_SPEED_MONSTER | k.POT_SPEED => { g.lvl.mons[i].speed = 2; g.lvl.mons[i].permspeed = 2; if see { g.pline("$n is suddenly moving faster."); g.learn(t) } }
+            _ => { let _ = g.new_form(i, - 1, true); if see { g.learn(t) } }
+        }
+        return true
+    }
+    false
+}
+/// A monster gains a level, and perhaps grows into something bigger.
+pub fn Game.grow_up(mut g: Game, i: u64) {
+    let m = g.lvl.mons[i].num
+    let h = g.rnd(8)
+    g.lvl.mons[i].hpmax += h
+    g.lvl.mons[i].hp += h
+    g.lvl.mons[i].lev += 1
+    let n = grown(m)
+    if n != m && g.lvl.mons[i].lev >= mt(n).lvl && g.vit[n.to_u64()].gone & k.G_GENOD == 0 { if g.sees_mon(i) { g.pline("${cap(g.y_mon(i))} grows up into ${an(mname(n))}.") }; g.lvl.mons[i].num = n }
+    g.lvl.mons[i].lev = min(g.lvl.mons[i].lev, max(mt(g.lvl.mons[i].num).lvl * 3 / 2, 1))
+}
+const GROWS: [(i64, i64); 60] = [
+    (k.PM_LITTLE_DOG, k.PM_DOG), (k.PM_DOG, k.PM_LARGE_DOG), (k.PM_HELL_HOUND_PUP, k.PM_HELL_HOUND), (k.PM_WINTER_WOLF_CUB, k.PM_WINTER_WOLF), (k.PM_KITTEN, k.PM_HOUSECAT), (k.PM_HOUSECAT, k.PM_LARGE_CAT), (k.PM_PONY, k.PM_HORSE), (k.PM_HORSE, k.PM_WARHORSE),
+    (k.PM_KOBOLD, k.PM_LARGE_KOBOLD), (k.PM_LARGE_KOBOLD, k.PM_KOBOLD_LEADER), (k.PM_GNOME, k.PM_GNOME_LEADER), (k.PM_GNOME_LEADER, k.PM_GNOME_RULER), (k.PM_DWARF, k.PM_DWARF_LEADER), (k.PM_DWARF_LEADER, k.PM_DWARF_RULER), (k.PM_MIND_FLAYER, k.PM_MASTER_MIND_FLAYER),
+    (k.PM_ORC, k.PM_ORC_CAPTAIN), (k.PM_HILL_ORC, k.PM_ORC_CAPTAIN), (k.PM_MORDOR_ORC, k.PM_ORC_CAPTAIN), (k.PM_URUK_HAI, k.PM_ORC_CAPTAIN), (k.PM_SEWER_RAT, k.PM_GIANT_RAT), (k.PM_CAVE_SPIDER, k.PM_GIANT_SPIDER), (k.PM_OGRE, k.PM_OGRE_LEADER), (k.PM_OGRE_LEADER, k.PM_OGRE_TYRANT),
+    (k.PM_ELF, k.PM_ELF_NOBLE), (k.PM_WOODLAND_ELF, k.PM_ELF_NOBLE), (k.PM_GREEN_ELF, k.PM_ELF_NOBLE), (k.PM_GREY_ELF, k.PM_ELF_NOBLE), (k.PM_ELF_NOBLE, k.PM_ELVEN_MONARCH), (k.PM_LICH, k.PM_DEMILICH), (k.PM_DEMILICH, k.PM_MASTER_LICH), (k.PM_MASTER_LICH, k.PM_ARCH_LICH), (k.PM_VAMPIRE, k.PM_VAMPIRE_LEADER),
+    (k.PM_BAT, k.PM_GIANT_BAT), (k.PM_BABY_GRAY_DRAGON, k.PM_GRAY_DRAGON), (k.PM_BABY_GOLD_DRAGON, k.PM_GOLD_DRAGON), (k.PM_BABY_SILVER_DRAGON, k.PM_SILVER_DRAGON), (k.PM_BABY_RED_DRAGON, k.PM_RED_DRAGON), (k.PM_BABY_WHITE_DRAGON, k.PM_WHITE_DRAGON), (k.PM_BABY_ORANGE_DRAGON, k.PM_ORANGE_DRAGON), (k.PM_BABY_BLACK_DRAGON, k.PM_BLACK_DRAGON), (k.PM_BABY_BLUE_DRAGON, k.PM_BLUE_DRAGON), (k.PM_BABY_GREEN_DRAGON, k.PM_GREEN_DRAGON), (k.PM_BABY_YELLOW_DRAGON, k.PM_YELLOW_DRAGON),
+    (k.PM_RED_NAGA_HATCHLING, k.PM_RED_NAGA), (k.PM_BLACK_NAGA_HATCHLING, k.PM_BLACK_NAGA), (k.PM_GOLDEN_NAGA_HATCHLING, k.PM_GOLDEN_NAGA), (k.PM_GUARDIAN_NAGA_HATCHLING, k.PM_GUARDIAN_NAGA), (k.PM_SMALL_MIMIC, k.PM_LARGE_MIMIC), (k.PM_LARGE_MIMIC, k.PM_GIANT_MIMIC), (k.PM_BABY_LONG_WORM, k.PM_LONG_WORM), (k.PM_BABY_PURPLE_WORM, k.PM_PURPLE_WORM), (k.PM_BABY_CROCODILE, k.PM_CROCODILE), (k.PM_SOLDIER, k.PM_SERGEANT), (k.PM_SERGEANT, k.PM_LIEUTENANT), (k.PM_LIEUTENANT, k.PM_CAPTAIN), (k.PM_WATCHMAN, k.PM_WATCH_CAPTAIN), (k.PM_KEYSTONE_KOP, k.PM_KOP_SERGEANT), (k.PM_KOP_SERGEANT, k.PM_KOP_LIEUTENANT), (k.PM_JACKAL, k.PM_JACKAL), (k.PM_IMP, k.PM_IMP),
+]
+pub fn grown(m: i64) -> i64 { for (a, b) in GROWS { if a == m { return b } }; m }

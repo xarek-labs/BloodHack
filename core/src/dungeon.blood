@@ -1,0 +1,114 @@
+/// The shape of the whole dungeon: which level is where and how the branches connect.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+struct LevSpec { name: str, dn: i64, base: i64, range: i64 = 0, chain: str = "", variants: i64 = 0, chance: i64 = 100, align: i64 = 0 }
+
+/// Lays out the dungeon for a new game, from NetHack's `dungeon.lua`.
+pub fn Game.init_dungeons(mut g: Game) {
+    let rows: [(str, i64, i64, bool, bool, i64, str); 8] = [
+        ("The Dungeons of Doom", 25, 5, false, false, 0, ""), ("Gehennom", 20, 5, true, true, 0, "hellfill"), ("The Gnomish Mines", 8, 2, false, true, k.AM_LAWFUL, "minefill"), ("The Quest", 5, 2, false, false, 0, ""),
+        ("Sokoban", 4, 0, false, true, k.AM_NEUTRAL, ""), ("Fort Ludios", 1, 0, false, true, 0, ""), ("Vlad's Tower", 3, 0, false, true, k.AM_CHAOTIC, ""), ("The Elemental Planes", 6, 0, false, true, 0, ""),
+    ]
+    g.dgn = []
+    for r in rows { let n = if r.2 > 0 { g.rn1(r.2, r.1) } else { r.1 }; g.dgn.push(Dungeon { name: r.0.clone(), levels: n, hell: r.3, maze: r.4, align: r.5, fill: r.6.clone() }) }
+    g.dgn[0].reached = 1
+    let specs: [LevSpec; 38] = [
+        LevSpec { name: "rogue", dn: 0, base: 15, range: 4 }, LevSpec { name: "oracle", dn: 0, base: 5, range: 5, align: k.AM_NEUTRAL }, LevSpec { name: "bigrm", dn: 0, base: 10, range: 3, chance: 40, variants: 13 },
+        LevSpec { name: "medusa", dn: 0, base: - 5, range: 4, variants: 4, align: k.AM_CHAOTIC }, LevSpec { name: "castle", dn: 0, base: - 1 },
+        LevSpec { name: "valley", dn: 1, base: 1 }, LevSpec { name: "sanctum", dn: 1, base: - 1 }, LevSpec { name: "juiblex", dn: 1, base: 4, range: 4 }, LevSpec { name: "baalz", dn: 1, base: 6, range: 4 }, LevSpec { name: "asmodeus", dn: 1, base: 2, range: 6 },
+        LevSpec { name: "wizard1", dn: 1, base: 11, range: 6 }, LevSpec { name: "wizard2", dn: 1, base: 1, chain: "wizard1" }, LevSpec { name: "wizard3", dn: 1, base: 2, chain: "wizard1" }, LevSpec { name: "orcus", dn: 1, base: 10, range: 6 }, LevSpec { name: "fakewiz1", dn: 1, base: - 6, range: 4 }, LevSpec { name: "fakewiz2", dn: 1, base: - 6, range: 4 },
+        LevSpec { name: "minetn", dn: 2, base: 3, range: 2, variants: 7 }, LevSpec { name: "minend", dn: 2, base: - 1, variants: 3 },
+        LevSpec { name: "x-strt", dn: 3, base: 1, range: 1 }, LevSpec { name: "x-loca", dn: 3, base: 3, range: 1 }, LevSpec { name: "x-goal", dn: 3, base: - 1 },
+        LevSpec { name: "soko1", dn: 4, base: 1, variants: 2 }, LevSpec { name: "soko2", dn: 4, base: 2, variants: 2 }, LevSpec { name: "soko3", dn: 4, base: 3, variants: 2 }, LevSpec { name: "soko4", dn: 4, base: 4, variants: 2 },
+        LevSpec { name: "knox", dn: 5, base: 1 }, LevSpec { name: "tower1", dn: 6, base: 1 }, LevSpec { name: "tower2", dn: 6, base: 2 }, LevSpec { name: "tower3", dn: 6, base: 3 },
+        LevSpec { name: "astral", dn: 7, base: 1 }, LevSpec { name: "water", dn: 7, base: 2 }, LevSpec { name: "fire", dn: 7, base: 3 }, LevSpec { name: "air", dn: 7, base: 4 }, LevSpec { name: "earth", dn: 7, base: 5 }, LevSpec { name: "dummy", dn: 7, base: 6 },
+        LevSpec { name: "none1", dn: 9, base: 1 }, LevSpec { name: "none2", dn: 9, base: 1 }, LevSpec { name: "none3", dn: 9, base: 1 },
+    ]
+    for _ in 0..2000 {
+        g.special = []
+        let ok = true
+        for s in specs {
+            if s.dn > 7 || s.chance < 100 && s.chance <= g.rn2(100) { continue }
+            let n = g.dgn[s.dn.to_u64()].levels
+            let base = if s.chain.len() > 0 { g.level_of(s.chain).dlev + s.base } else if s.base < 0 { n + s.base + 1 } else { s.base }
+            let span = if s.range > 0 { min(s.range, n - base + 1) } else { 1 }
+            let at_ = LevId { dnum: s.dn, dlev: base + (if span > 1 { g.rn2(span) } else { 0 }) }
+            if at_.dlev < 1 || at_.dlev > n || g.is_level_id(at_) { ok = false; break }
+            let v = if s.variants > 0 { "${s.name}-${g.rnd(s.variants)}" } else { s.name.clone() }
+            g.special.push(Special { name: s.name.clone(), at: at_, variant: v, align: s.align })
+        }
+        if ok { break }
+    }
+    let code = g.role().code
+    for i in 0..g.special.len() { if g.special[i].name.starts_with("x-") { let t: view str = g.special[i].name[1..]; g.special[i].variant = "$code$t" } }
+    let orc = g.level_of("oracle").dlev
+    let mines = 2 + g.rn2(3)
+    let soko = orc + 1
+    let quest = orc + 6 + g.rn2(2)
+    let cas = g.level_of("castle")
+    // Two branches never share a level.
+    while mines == soko { mines = 2 + g.rn2(3) }
+    let vlad = 9 + g.rn2(5)
+    while g.is_level_id(LevId { dnum: DN_HELL, dlev: vlad }) && g.level_name(LevId { dnum: DN_HELL, dlev: vlad }) != "fakewiz1" && g.rn2(20) != 0 { vlad = 9 + g.rn2(5) }
+    g.branches = [
+        Branch { from: LevId { dnum: DN_DOOM, dlev: mines }, to: LevId { dnum: DN_MINES, dlev: 1 } },
+        Branch { from: LevId { dnum: DN_DOOM, dlev: soko }, to: LevId { dnum: DN_SOKO, dlev: 4 }, up: true },
+        Branch { from: LevId { dnum: DN_DOOM, dlev: quest }, to: LevId { dnum: DN_QUEST, dlev: 1 }, kind: 3 },
+        Branch { from: LevId { dnum: 99, dlev: 0 }, to: LevId { dnum: DN_KNOX, dlev: 1 }, kind: 3 },
+        Branch { from: cas, to: LevId { dnum: DN_HELL, dlev: 1 }, kind: 1 },
+        Branch { from: LevId { dnum: DN_HELL, dlev: vlad }, to: LevId { dnum: DN_VLAD, dlev: 3 }, up: true },
+        Branch { from: LevId { dnum: DN_DOOM, dlev: 1 }, to: LevId { dnum: DN_PLANES, dlev: 5 }, kind: 2, up: true },
+    ]
+    g.dgn[1].depth = g.dgn[0].levels + 1
+    g.dgn[2].depth = mines + 1
+    g.dgn[3].depth = quest
+    g.dgn[4].depth = soko - 1 - 3
+    g.dgn[5].depth = 18 + g.rn2(4)
+    g.dgn[6].depth = g.dgn[1].depth + vlad - 1 - 1 - 2
+    g.dgn[7].depth = - 5
+    g.castle_tune = ""
+    for _ in 0..5 { let c = (65 + g.rn2(7)).to_u8(); g.castle_tune.push_byte(c) }
+}
+
+pub fn Game.level_of(g: Game, name: str) -> LevId { for s in g.special { if s.name == name { return s.at } }; LevId { dnum: - 1, dlev: - 1 } }
+pub fn Game.level_name(g: Game, id: LevId) -> str { for s in g.special { if s.at == id { return s.name.clone() } }; "" }
+pub fn Game.is_level_id(g: Game, id: LevId) -> bool { for s in g.special { if s.at == id { return true } }; false }
+pub fn Game.is_level(g: Game, name: str) -> bool { g.level_of(name) == g.lvl.id }
+pub fn Game.special_here(g: Game) -> str { g.level_name(g.lvl.id) }
+pub fn Game.depth_of(g: Game, id: LevId) -> i64 { if id.dnum < 0 || id.dnum >= g.dgn.len().to_i64() { 0 } else { g.dgn[id.dnum.to_u64()].depth + id.dlev - 1 } }
+pub fn Game.depth(g: Game) -> i64 { g.depth_of(g.lvl.id) }
+/// What the planes are called; elsewhere nothing.
+pub fn plane_name(depth: i64) -> str { match depth { - 1 => "Earth", - 2 => "Air", - 3 => "Fire", - 4 => "Water", - 5 => "Astral", _ => "" } }
+/// Where a depth is, in words.
+pub fn depth_word(depth: i64) -> str { let p = plane_name(depth); if p.len() == 0 { "depth $depth" } else if depth == - 5 { "the Astral Plane" } else { "the Plane of $p" } }
+pub fn Game.deepest(g: Game) -> i64 { let r: i64 = 1; for i in 0..g.dgn.len() { if g.dgn[i].reached > 0 && i.to_i64() != DN_PLANES { r = max(r, g.dgn[i].depth + g.dgn[i].reached - 1) } }; r }
+pub fn Game.at_bottom(g: Game) -> bool { g.lvl.id.dlev == g.dgn[g.lvl.id.dnum.to_u64()].levels }
+pub fn Game.in_hell(g: Game) -> bool { let d = g.lvl.id.dnum; d >= 0 && d < g.dgn.len().to_i64() && g.dgn[d.to_u64()].hell }
+pub fn Game.at_endgame(g: Game) -> bool { g.lvl.id.dnum == DN_PLANES }
+pub fn Game.at_air(g: Game) -> bool { g.at_endgame() && g.lvl.id.dlev == 4 }
+pub fn Game.at_water(g: Game) -> bool { g.at_endgame() && g.lvl.id.dlev == 2 }
+pub fn Game.is_invocation(g: Game) -> bool { g.in_hell() && g.lvl.id.dlev == g.dgn[DN_HELL.to_u64()].levels - 1 }
+pub fn Game.level_align(g: Game) -> i64 { for s in g.special { if s.at == g.lvl.id && s.align != 0 { return s.align } }; g.dgn[g.lvl.id.dnum.to_u64()].align }
+/// The script that makes this level, or "" for an ordinary one.
+pub fn Game.level_script(g: Game) -> str {
+    for s in g.special { if s.at == g.lvl.id { return if s.name == "rogue" || s.name == "dummy" { "" } else { s.variant.clone() } } }
+    let d = g.lvl.id.dnum
+    if d == DN_QUEST { return "${g.role().code}-fil${if g.lvl.id.dlev < g.level_of("x-loca").dlev { "a" } else { "b" }}" }
+    g.dgn[d.to_u64()].fill.clone()
+}
+/// A monster suited to the hero's quest, or -1.
+pub fn Game.quest_mon(mut g: Game) -> i64 {
+    let r = g.role()
+    if g.rn2(5) != 0 { if g.rn2(5) != 0 && r.enemy1 >= 0 { return r.enemy1 }; let m = g.mkclass(r.enemy1s, 0); if m >= 0 { return m } }
+    else { if g.rn2(5) != 0 && r.enemy2 >= 0 { return r.enemy2 }; let m = g.mkclass(r.enemy2s, 0); if m >= 0 { return m } }
+    return - 1
+}
+/// Words for where the hero is.
+pub fn Game.where_text(g: Game) -> str {
+    let id = g.lvl.id
+    if g.at_endgame() { return match id.dlev { 1 => "Astral Plane", 2 => "Plane of Water", 3 => "Plane of Fire", 4 => "Plane of Air", _ => "Plane of Earth" } }
+    if id.dnum == DN_KNOX { return "Fort Ludios" }
+    if id.dnum == DN_QUEST { return "Home ${id.dlev}" }
+    "Dlvl ${g.depth()}"
+}

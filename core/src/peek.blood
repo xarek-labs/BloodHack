@@ -1,0 +1,29 @@
+/// Helpers for tests and the `peek` tool.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+/// A game with a dungeon but no hero yet: enough to build levels.
+pub fn bare_game(seed: u64, role: i64) -> Game {
+    let g = Game {}
+    g.seed_rng(seed)
+    g.u.role = role
+    g.u.level = 1
+    g.u.intr = Vec.filled<i64>(80, 0)
+    g.u.extr = Vec.filled<i64>(80, 0)
+    g.vit = Vec.filled<Vital>(k.NUMMONS.to_u64(), Vital {})
+    g.arts = Vec.filled<bool>(data.ARTS.len(), false)
+    g.init_objects()
+    g.init_dungeons()
+    g
+}
+pub fn draw(g: Game) -> str {
+    let r: str = ""
+    for y in 0..ROWNO { for x in 1..COLNO {
+        let w = g.background(x, y)
+        let c: i64 = match gkind(w) { G_SYM => data.SYMS[gidx(w).to_u64()].ch, G_ALTAR => 95, G_OBJ => data.OCLASSES[ot(gidx(w)).cls.to_u64()].ch, _ => 39 }
+        if g.mon_at(x, y) is .Some(i) { c = data.MCLASSES[mt(g.lvl.mons[i].num).sym.to_u64()].ch }
+        r.push_byte(c.to_u8())
+    }; r.push("\n") }
+    r
+}
+

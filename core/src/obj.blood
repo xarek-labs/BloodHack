@@ -1,0 +1,386 @@
+/// Making, stacking and weighing objects.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+pub const T_ROT: i64 = 1
+pub const T_REVIVE: i64 = 2
+pub const T_HATCH: i64 = 3
+pub const T_BURN: i64 = 4
+pub const T_ZOMBIFY: i64 = 5
+pub const T_FIGURINE: i64 = 6
+
+pub fn Obj.is_box(o: Obj) -> bool { o.otyp == k.LARGE_BOX || o.otyp == k.CHEST }
+pub fn Obj.is_container(o: Obj) -> bool { o.otyp >= k.LARGE_BOX && o.otyp <= k.BAG_OF_TRICKS }
+pub fn Obj.is_candle(o: Obj) -> bool { o.otyp == k.TALLOW_CANDLE || o.otyp == k.WAX_CANDLE }
+pub fn Obj.is_weptool(o: Obj) -> bool { o.cls == k.TOOL_CLASS && o.t().sub != 0 }
+pub fn Obj.is_weapon(o: Obj) -> bool { o.cls == k.WEAPON_CLASS || o.is_weptool() }
+pub fn Obj.is_ammo(o: Obj) -> bool { (o.cls == k.WEAPON_CLASS || o.cls == k.GEM_CLASS) && o.t().sub >= - k.P_CROSSBOW && o.t().sub <= - k.P_BOW }
+pub fn Obj.is_missile(o: Obj) -> bool { (o.cls == k.WEAPON_CLASS || o.cls == k.TOOL_CLASS) && o.t().sub >= - k.P_BOOMERANG && o.t().sub <= - k.P_DART }
+pub fn Obj.is_launcher(o: Obj) -> bool { o.cls == k.WEAPON_CLASS && o.t().sub >= k.P_BOW && o.t().sub <= k.P_CROSSBOW }
+pub fn Obj.is_blade(o: Obj) -> bool { o.cls == k.WEAPON_CLASS && o.t().sub >= k.P_DAGGER && o.t().sub <= k.P_SABER }
+pub fn Obj.is_pole(o: Obj) -> bool { o.is_weapon() && (o.t().sub == k.P_POLEARMS || o.t().sub == k.P_LANCE) }
+pub fn Obj.is_pick(o: Obj) -> bool { o.otyp == k.PICK_AXE || o.otyp == k.DWARVISH_MATTOCK }
+pub fn Obj.is_axe(o: Obj) -> bool { o.is_weapon() && o.t().sub == k.P_AXE }
+pub fn ammo_for(ammo: Obj, launcher: Obj) -> bool { ammo.t().sub < 0 && launcher.is_launcher() && ammo.is_ammo() && ammo.t().sub == - launcher.t().sub }
+pub fn Obj.bimanual(o: Obj) -> bool { o.is_weapon() && o.t().big }
+pub fn Obj.is_organic(o: Obj) -> bool { o.t().mat <= k.WOOD }
+pub fn Obj.is_metal(o: Obj) -> bool { o.t().mat >= k.IRON && o.t().mat <= k.MITHRIL }
+pub fn Obj.flammable(o: Obj) -> bool { let m = o.t().mat; (m <= k.WOOD && m != k.LIQUID) || m == k.PLASTIC }
+pub fn Obj.rottable(o: Obj) -> bool { let m = o.t().mat; m <= k.WOOD && m != k.LIQUID }
+pub fn Obj.rusts(o: Obj) -> bool { o.t().mat == k.IRON }
+pub fn Obj.corrodes(o: Obj) -> bool { o.t().mat == k.COPPER || o.t().mat == k.IRON }
+pub fn Obj.is_unique(o: Obj) -> bool { o.t().unique || o.art > 0 && o.art >= k.ART_ORB_OF_DETECTION }
+pub fn Obj.is_quest_art(o: Obj) -> bool { o.art >= k.ART_ORB_OF_DETECTION }
+pub fn Obj.can_erode(o: Obj) -> bool { (o.cls == k.ARMOR_CLASS || o.is_weapon() || o.otyp == k.HEAVY_IRON_BALL || o.otyp == k.IRON_CHAIN) && (o.rusts() || o.corrodes() || o.flammable() || o.rottable()) }
+pub fn Obj.bcsign(o: Obj) -> i64 { if o.blessed { 1 } else if o.cursed { - 1 } else { 0 } }
+pub fn Obj.bless(mut o: Obj) { o.blessed = true; o.cursed = false }
+pub fn Obj.curse(mut o: Obj) { o.cursed = true; o.blessed = false }
+pub fn Obj.uncurse(mut o: Obj) { o.cursed = false }
+pub fn Game.bless_or_curse(mut g: Game, mut o: Obj, chance: i64) { if g.one(chance) { if g.one(2) { o.curse() } else { o.bless() } } }
+pub fn Game.artifacts_made(g: Game) -> i64 { let n: i64 = 0; for a in g.arts { if a { n += 1 } }; n }
+
+pub fn Obj.weight(o: Obj) -> i64 {
+    let w = o.t().wt
+    if o.is_container() || o.otyp == k.STATUE {
+        if o.otyp == k.STATUE && o.mnum >= 0 { w = max(mt(o.mnum).wt * 3 / 2, (2 * mt(o.mnum).siz + 1) * 100) }
+        let c: i64 = 0
+        for x in o.contents { c += x.weight() }
+        if o.otyp == k.BAG_OF_HOLDING { c = if o.cursed { c * 2 } else if o.blessed { (c + 3) / 4 } else { (c + 1) / 2 } }
+        return w + c
+    }
+    if o.otyp == k.CORPSE && o.mnum >= 0 {
+        w = o.quan * mt(o.mnum).wt
+        if o.eaten > 0 { w = max(w * o.eaten / max(mt(o.mnum).nut, 1), 1) }
+        return w
+    }
+    if o.cls == k.FOOD_CLASS && o.eaten > 0 { return max(o.quan * w * o.eaten / max(o.t().nut, 1), 1) }
+    if o.cls == k.COIN_CLASS { return max((o.quan + 50) / 100, 1) }
+    if o.otyp == k.CANDELABRUM_OF_INVOCATION { return w + o.spe * 2 }
+    if w > 0 { w * o.quan } else { (o.quan + 1) / 2 }
+}
+
+pub fn Game.class_bounds(g: Game, cls: i64) -> (i64, i64) {
+    let lo: i64 = - 1
+    let hi: i64 = - 1
+    for i in k.FIRST_OBJECT..k.NUM_OBJECTS { if ot(i).cls == cls { if lo < 0 { lo = i }; hi = i } }
+    (lo, hi)
+}
+
+/// Chances of each class for random items: in ordinary places, containers, the Rogue level and Gehennom.
+priv const PROBS_ROOM: [(i64, i64); 10] = [(10, k.WEAPON_CLASS), (10, k.ARMOR_CLASS), (20, k.FOOD_CLASS), (8, k.TOOL_CLASS), (8, k.GEM_CLASS), (16, k.POTION_CLASS), (16, k.SCROLL_CLASS), (4, k.SPBOOK_CLASS), (4, k.WAND_CLASS), (4, k.RING_CLASS)]
+priv const PROBS_BOX: [(i64, i64); 9] = [(18, k.GEM_CLASS), (15, k.FOOD_CLASS), (18, k.POTION_CLASS), (18, k.SCROLL_CLASS), (12, k.SPBOOK_CLASS), (7, k.COIN_CLASS), (6, k.WAND_CLASS), (5, k.RING_CLASS), (1, k.AMULET_CLASS)]
+priv const PROBS_HELL: [(i64, i64); 8] = [(20, k.WEAPON_CLASS), (20, k.ARMOR_CLASS), (16, k.FOOD_CLASS), (12, k.TOOL_CLASS), (10, k.GEM_CLASS), (1, k.POTION_CLASS), (1, k.SCROLL_CLASS), (8, k.WAND_CLASS)]
+
+pub fn Game.random_class(mut g: Game) -> i64 {
+    let r = g.rnd(100)
+    if g.in_hell() {
+        for (p, c) in PROBS_HELL { r -= p; if r <= 0 { return c } }
+        return if g.one(2) { k.RING_CLASS } else { k.AMULET_CLASS }
+    }
+    for (p, c) in PROBS_ROOM { r -= p; if r <= 0 { return c } }
+    k.AMULET_CLASS
+}
+pub fn Game.random_type(mut g: Game, cls0: i64) -> i64 {
+    let cls = if cls0 == k.RANDOM_CLASS { g.random_class() } else { cls0.abs() }
+    let total: i64 = 0
+    for i in k.FIRST_OBJECT..k.NUM_OBJECTS { if ot(i).cls == cls && !(cls0 < 0 && i == k.SPE_NOVEL) { total += g.info[i.to_u64()].prob } }
+    let r = g.rnd(total)
+    for i in k.FIRST_OBJECT..k.NUM_OBJECTS {
+        if ot(i).cls == cls && !(cls0 < 0 && i == k.SPE_NOVEL) { r -= g.info[i.to_u64()].prob; if r <= 0 { return i } }
+    }
+    k.GOLD_PIECE
+}
+pub fn Game.mkobj(mut g: Game, cls: i64, artif: bool) -> Obj { let t = g.random_type(cls); g.mksobj(t, true, artif) }
+
+pub fn Game.mksobj(mut g: Game, otyp: i64, init: bool, artif: bool) -> Obj {
+    let t = ot(otyp)
+    let o = Obj { id: g.newid(), otyp, cls: t.cls, age: max(g.moves, 1) }
+    // Things whose looks say everything need no closer inspection.
+    o.dknown = t.cls == k.COIN_CLASS || otyp == k.FAKE_AMULET_OF_YENDOR
+    o.known = !t.uses_known
+    if init { g.init_obj(mut o, artif) }
+    match otyp {
+        k.CORPSE => {
+            if o.mnum < 0 { o.mnum = undead_to_corpse(g.rndmonnum()) }
+            g.start_rot(mut o)
+        }
+        k.EGG => if o.mnum >= 0 { g.start_egg(mut o) },
+        k.CANDELABRUM_OF_INVOCATION | k.BRASS_LANTERN | k.OIL_LAMP | k.MAGIC_LAMP => (),
+        k.SPE_NOVEL => o.mnum = g.rn2(41),
+        k.STATUE | k.FIGURINE => if o.mnum < 0 { o.mnum = g.rndmonnum() },
+        k.SLIME_MOLD => o.spe = 1,
+        k.POT_OIL => o.age = 400,
+        k.POT_WATER => (),
+        _ => (),
+    }
+    if t.unique && otyp != k.AMULET_OF_YENDOR && otyp != k.FAKE_AMULET_OF_YENDOR { o.known = false }
+    o
+}
+priv fn Game.init_obj(mut g: Game, mut o: Obj, artif: bool) {
+    let otyp = o.otyp
+    let t = o.t()
+    match t.cls {
+        k.WEAPON_CLASS => {
+            if o.is_ammo() || o.is_missile() { if otyp != k.BOOMERANG { o.quan = g.rn1(6, 6) } }
+            if g.one(11) { o.spe = g.rne(3); o.blessed = g.one(2) }
+            else if g.one(10) { o.curse(); o.spe = - g.rne(3) }
+            else { g.bless_or_curse(mut o, 10) }
+            if t.sub <= - k.P_DART && t.sub >= - k.P_SHURIKEN || t.sub == - k.P_BOW || t.sub == - k.P_CROSSBOW { if g.one(100) { o.poisoned = true } }
+            if artif && g.rn2(20 + 10 * g.artifacts_made()) == 0 { g.make_artifact(mut o, k.A_NONE) }
+        }
+        k.FOOD_CLASS => {
+            match otyp {
+                k.CORPSE => {
+                    for _ in 0..50 { o.mnum = undead_to_corpse(g.rndmonnum()); if !has(mt(o.mnum).geno, k.G_NOCORPSE) { break } }
+                    if has(mt(o.mnum).geno, k.G_NOCORPSE) { o.mnum = k.PM_HUMAN }
+                }
+                k.EGG => if g.one(3) { for _ in 0..200 { let m = g.rndmonnum(); if has(mt(m).f1, k.M1_OVIPAROUS) { o.mnum = m; break } } },
+                k.TIN => {
+                    if g.one(6) { o.spe = 1 }
+                    else { for _ in 0..200 { let m = undead_to_corpse(g.rndmonnum()); if mt(m).nut > 0 && !has(mt(m).geno, k.G_NOCORPSE) { o.mnum = m; o.use_n = g.rn2(14); break } } }
+                    g.bless_or_curse(mut o, 10)
+                }
+                k.KELP_FROND => o.quan = g.rnd(2),
+                k.CANDY_BAR => o.spe = g.rnd(12),
+                _ => (),
+            }
+            if otyp >= k.GLOB_OF_GRAY_OOZE && otyp <= k.GLOB_OF_BLACK_PUDDING { o.known = true; o.dknown = true; o.mnum = k.PM_GRAY_OOZE + otyp - k.GLOB_OF_GRAY_OOZE }
+            else if otyp != k.CORPSE && otyp != k.MEAT_RING && otyp != k.KELP_FROND && g.one(6) { o.quan = 2 }
+        }
+        k.GEM_CLASS => {
+            if otyp == k.LOADSTONE { o.curse() }
+            else if otyp == k.ROCK { o.quan = g.rn1(6, 6) }
+            else if otyp != k.LUCKSTONE && g.one(6) { o.quan = 2 }
+        }
+        k.TOOL_CLASS => match otyp {
+            k.TALLOW_CANDLE | k.WAX_CANDLE => { o.spe = 1; o.age = if otyp == k.WAX_CANDLE { 400 } else { 200 }; o.quan = 1 + (if g.one(2) { 0 } else { g.rn2(7) }); g.bless_or_curse(mut o, 5) }
+            k.BRASS_LANTERN | k.OIL_LAMP => { o.spe = 1; o.age = g.rn1(500, 1000); g.bless_or_curse(mut o, 5) }
+            k.MAGIC_LAMP => { o.spe = 1; g.bless_or_curse(mut o, 2) }
+            k.CHEST | k.LARGE_BOX => { o.locked = g.rn2(5) != 0; o.trapped = g.one(10); g.fill_box(mut o) }
+            k.ICE_BOX | k.SACK | k.OILSKIN_SACK | k.BAG_OF_HOLDING => g.fill_box(mut o),
+            k.EXPENSIVE_CAMERA | k.TINNING_KIT | k.MAGIC_MARKER => o.spe = g.rn1(70, 30),
+            k.CAN_OF_GREASE => { o.spe = g.rn1(21, 5); g.bless_or_curse(mut o, 10) }
+            k.CRYSTAL_BALL => { o.spe = g.rn1(5, 3); g.bless_or_curse(mut o, 2) }
+            k.HORN_OF_PLENTY | k.BAG_OF_TRICKS => o.spe = g.rn1(18, 3),
+            k.FIGURINE => { for _ in 0..30 { o.mnum = g.rndmonnum(); if !has(mt(o.mnum).f2, k.M2_HUMAN) { break } }; g.bless_or_curse(mut o, 4) }
+            k.BELL_OF_OPENING => o.spe = 3,
+            k.MAGIC_FLUTE | k.MAGIC_HARP | k.FROST_HORN | k.FIRE_HORN | k.DRUM_OF_EARTHQUAKE => o.spe = g.rn1(5, 4),
+            _ => (),
+        },
+        k.AMULET_CLASS => if g.rn2(10) != 0 && (otyp == k.AMULET_OF_STRANGULATION || otyp == k.AMULET_OF_CHANGE || otyp == k.AMULET_OF_RESTFUL_SLEEP) { o.curse() } else { g.bless_or_curse(mut o, 10) },
+        k.POTION_CLASS | k.SCROLL_CLASS => g.bless_or_curse(mut o, 4),
+        k.SPBOOK_CLASS => g.bless_or_curse(mut o, 17),
+        k.ARMOR_CLASS => {
+            if g.rn2(10) != 0 && (otyp == k.FUMBLE_BOOTS || otyp == k.LEVITATION_BOOTS || otyp == k.HELM_OF_OPPOSITE_ALIGNMENT || otyp == k.GAUNTLETS_OF_FUMBLING || g.one(11)) { o.curse(); o.spe = - g.rne(3) }
+            else if g.one(10) { o.blessed = g.one(2); o.spe = g.rne(3) }
+            else { g.bless_or_curse(mut o, 10) }
+            if artif && g.rn2(40 + 10 * g.artifacts_made()) == 0 { g.make_artifact(mut o, k.A_NONE) }
+        }
+        k.WAND_CLASS => {
+            o.spe = if otyp == k.WAN_WISHING { 1 } else if otyp == k.WAN_STASIS { g.rn1(4, 3) } else { g.rn1(5, if t.dir == k.NODIR { 11 } else { 4 }) }
+            g.bless_or_curse(mut o, 17)
+        }
+        k.RING_CLASS => {
+            if t.charged {
+                g.bless_or_curse(mut o, 3)
+                if g.rn2(10) != 0 { o.spe = if g.rn2(10) != 0 && o.bcsign() != 0 { o.bcsign() * g.rne(3) } else if g.one(2) { g.rne(3) } else { - g.rne(3) } }
+                if o.spe == 0 { o.spe = g.rn2(4) - g.rn2(3) }
+                if o.spe < 0 && g.rn2(5) != 0 { o.curse() }
+            } else if g.rn2(10) != 0 && (otyp == k.RIN_TELEPORTATION || otyp == k.RIN_POLYMORPH || otyp == k.RIN_AGGRAVATE_MONSTER || otyp == k.RIN_HUNGER || g.one(9)) { o.curse() }
+        }
+        k.ROCK_CLASS => if otyp == k.STATUE {
+            o.mnum = g.rndmonnum()
+            if mt(o.mnum).siz > k.MZ_TINY && g.rn2(g.difficulty() / 2 + 10) > 10 { o.contents.push(g.mkobj(- k.SPBOOK_CLASS, false)) }
+        },
+        k.COIN_CLASS => o.quan = 1,
+        _ => (),
+    }
+    if o.can_erode() && o.art == 0 && !o.t().charged || o.is_weapon() && o.can_erode() && o.art == 0 {
+        if g.one(100) { o.proof = true }
+        else {
+            if g.one(80) && (o.flammable() || o.rusts()) { o.ero = 1; while o.ero < 3 && g.one(9) { o.ero += 1 } }
+            if g.one(80) && (o.rottable() || o.corrodes()) { o.ero2 = 1; while o.ero2 < 3 && g.one(9) { o.ero2 += 1 } }
+        }
+        if g.one(1000) { o.greased = true }
+    }
+}
+priv fn Game.fill_box(mut g: Game, mut b: Obj) {
+    let n: i64 = match b.otyp { k.ICE_BOX => 20, k.CHEST => if b.locked { 7 } else { 5 }, k.LARGE_BOX => if b.locked { 5 } else { 3 }, k.SACK | k.OILSKIN_SACK | k.BAG_OF_HOLDING => if g.moves <= 1 { 0 } else { 1 }, _ => 0 }
+    for _ in 0..g.rn2(n + 1) {
+        if b.otyp == k.ICE_BOX { let c = g.mksobj(k.CORPSE, true, false); c.age = 0; c.tkind = 0; b.contents.push(move c); continue }
+        let r = g.rnd(100)
+        let cls = k.AMULET_CLASS
+        for (p, c) in PROBS_BOX { r -= p; if r <= 0 { cls = c; break } }
+        let o = g.mkobj(- cls, false)
+        if o.cls == k.COIN_CLASS { o.quan = g.rnd(g.difficulty() + 2) * g.rnd(75) }
+        else if o.otyp == k.ROCK { o.quan = 1 }
+        if b.otyp == k.BAG_OF_HOLDING && (o.otyp == k.BAG_OF_HOLDING || o.otyp == k.BAG_OF_TRICKS || o.otyp == k.WAN_CANCELLATION) { o.otyp = k.SACK; o.cls = k.TOOL_CLASS; o.contents = [] }
+        put_in(mut b, move o)
+    }
+}
+pub fn undead_to_corpse(m: i64) -> i64 {
+    match m {
+        k.PM_KOBOLD_ZOMBIE | k.PM_KOBOLD_MUMMY => k.PM_KOBOLD, k.PM_DWARF_ZOMBIE | k.PM_DWARF_MUMMY => k.PM_DWARF, k.PM_GNOME_ZOMBIE | k.PM_GNOME_MUMMY => k.PM_GNOME,
+        k.PM_ORC_ZOMBIE | k.PM_ORC_MUMMY => k.PM_ORC, k.PM_ELF_ZOMBIE | k.PM_ELF_MUMMY => k.PM_ELF, k.PM_VAMPIRE | k.PM_VAMPIRE_LEADER | k.PM_HUMAN_ZOMBIE | k.PM_HUMAN_MUMMY => k.PM_HUMAN,
+        k.PM_GIANT_ZOMBIE | k.PM_GIANT_MUMMY => k.PM_GIANT, k.PM_ETTIN_ZOMBIE | k.PM_ETTIN_MUMMY => k.PM_ETTIN, _ => m,
+    }
+}
+pub fn Game.start_rot(mut g: Game, mut o: Obj) {
+    if o.mnum == k.PM_LIZARD || o.mnum == k.PM_LICHEN { o.tkind = 0; return }
+    let age = max(g.moves, 1) - o.age
+    let when = if age > 250 { 10 } else { 250 - age }
+    when += g.rnz(10) - 10
+    o.tkind = T_ROT
+    if mt(o.mnum).sym == k.S_TROLL { for a in 2..51i64 { if g.one(37) { o.tkind = T_REVIVE; when = a; break } } }
+    if o.mnum == k.PM_DEATH || o.mnum == k.PM_FAMINE || o.mnum == k.PM_PESTILENCE { o.tkind = T_REVIVE; when = 6; while when < 67 && g.rn2(35) != 0 { when += 1 } }
+    o.tat = g.moves + max(when, 1)
+}
+pub fn Game.start_egg(mut g: Game, mut o: Obj) {
+    for i in 151..201i64 { if g.rnd(i) > 150 { o.tkind = T_HATCH; o.tat = g.moves + i; return } }
+    o.tkind = 0
+}
+
+/// Whether two stacks may become one.
+pub fn Game.can_merge(g: Game, a: Obj, b: Obj) -> bool {
+    if a.otyp != b.otyp || a.unpaid != b.unpaid || a.nocharge != b.nocharge || !a.t().merge { return false }
+    if a.cls == k.COIN_CLASS { return true }
+    if a.cursed != b.cursed || a.blessed != b.blessed || a.spe != b.spe || a.ero != b.ero || a.ero2 != b.ero2 || a.proof != b.proof || a.poisoned != b.poisoned || a.greased != b.greased || a.eaten != b.eaten || a.art != b.art || a.recharged != b.recharged { return false }
+    if a.lit != b.lit || a.contents.len() > 0 || b.contents.len() > 0 { return false }
+    if a.mnum != b.mnum || (a.otyp == k.CORPSE && (a.age / 30 != b.age / 30 || a.tkind == T_REVIVE || b.tkind == T_REVIVE)) || a.tkind == T_HATCH || b.tkind == T_HATCH { return false }
+    if a.is_candle() && a.age / 25 != b.age / 25 { return false }
+    if a.name != b.name || a.bknown != b.bknown || a.rknown != b.rknown || a.known != b.known { return false }
+    a.dknown == b.dknown || g.info[a.otyp.to_u64()].known
+}
+pub fn put_in(mut b: Obj, move o: Obj) {
+    o.worn = 0
+    b.contents.push(move o)
+}
+/// Splits `n` off a stack.
+pub fn Game.split(mut g: Game, mut o: Obj, n: i64) -> Obj {
+    let r = o.clone()
+    r.id = g.newid()
+    r.quan = n
+    r.worn = 0
+    o.quan -= n
+    r
+}
+/// Puts an object on the floor, merging it into a matching stack.
+pub fn Game.place(mut g: Game, move o: Obj, x: i64, y: i64) {
+    o.x = x; o.y = y; o.worn = 0; o.let_ = 0
+    for i in 0..g.lvl.objs.len() {
+        if g.lvl.objs[i].x == x && g.lvl.objs[i].y == y && g.can_merge(g.lvl.objs[i], o) {
+            g.lvl.objs[i].age = (g.lvl.objs[i].age * g.lvl.objs[i].quan + o.age * o.quan) / (g.lvl.objs[i].quan + o.quan)
+            g.lvl.objs[i].quan += o.quan
+            return
+        }
+    }
+    if o.otyp == k.BOULDER { g.vision_stale = true }
+    g.lvl.objs.push(move o)
+}
+/// Indices of the objects at a square, top first.
+pub fn Game.objs_at(g: Game, x: i64, y: i64) -> Vec<u64> {
+    let r: Vec<u64> = []
+    let n = g.lvl.objs.len()
+    for j in 0..n { let i = n - 1 - j; if g.lvl.objs[i].x == x && g.lvl.objs[i].y == y { r.push(i) } }
+    r
+}
+pub fn Game.top_obj(g: Game, x: i64, y: i64) -> Option<u64> {
+    let n = g.lvl.objs.len()
+    for j in 0..n { let i = n - 1 - j; if g.lvl.objs[i].x == x && g.lvl.objs[i].y == y { return .Some(i) } }
+    .None
+}
+pub fn Game.find_floor(g: Game, x: i64, y: i64, otyp: i64) -> Option<u64> {
+    for i in 0..g.lvl.objs.len() { if g.lvl.objs[i].x == x && g.lvl.objs[i].y == y && g.lvl.objs[i].otyp == otyp { return .Some(i) } }
+    .None
+}
+pub fn Game.boulder_at(g: Game, x: i64, y: i64) -> bool { g.find_floor(x, y, k.BOULDER) is .Some(_) }
+/// Takes an object off the floor.
+pub fn Game.lift(mut g: Game, i: u64) -> Obj { if g.lvl.objs[i].otyp == k.BOULDER { g.vision_stale = true }; take_at(mut g.lvl.objs, i) }
+pub fn take_at(mut v: Vec<Obj>, i: u64) -> Obj { let o = std.mem.replace(mut v[i], Obj {}); let last = v.len() - 1; for j in i..last { v[j] = std.mem.replace(mut v[j + 1], Obj {}) }; v.truncate(last); o }
+pub fn Game.mksobj_at(mut g: Game, otyp: i64, x: i64, y: i64) -> i64 { let o = g.mksobj(otyp, true, false); let id = o.id; g.place(move o, x, y); id }
+pub fn Game.mkobj_at(mut g: Game, cls: i64, x: i64, y: i64) { let o = g.mkobj(cls, true); g.place(move o, x, y) }
+pub fn Game.mkgold(mut g: Game, amount: i64, x: i64, y: i64) {
+    let n = amount
+    if n <= 0 { let m = g.rnd(30 / max(12 - g.depth(), 2)); n = 1 + g.rnd(g.difficulty() + 2) * m }
+    let o = g.mksobj(k.GOLD_PIECE, false, false)
+    o.quan = n
+    g.place(move o, x, y)
+}
+/// A corpse or statue of a given monster. `m` below zero picks one at random.
+pub fn Game.mkcorpse(mut g: Game, otyp: i64, m: i64, x: i64, y: i64) -> i64 {
+    let o = g.mksobj(otyp, true, false)
+    if m >= 0 { o.mnum = m }
+    if otyp == k.CORPSE { g.start_rot(mut o) } else { o.contents = [] }
+    let id = o.id
+    g.place(move o, x, y)
+    id
+}
+pub fn Game.floor_by_id(g: Game, id: i64) -> Option<u64> { for i in 0..g.lvl.objs.len() { if g.lvl.objs[i].id == id { return .Some(i) } }; .None }
+pub fn Game.inv_by_id(g: Game, id: i64) -> Option<u64> { for i in 0..g.inv.len() { if g.inv[i].id == id { return .Some(i) } }; .None }
+
+// ---- artifacts --------------------------------------------------------------------------
+
+/// Turns `o` into an artifact of its type if one is free. With `align` other than `A_NONE`,
+/// picks a gift for that alignment and changes `o`'s type to match.
+pub fn Game.make_artifact(mut g: Game, mut o: Obj, align: i64) {
+    let ok: Vec<i64> = []
+    for i in 1..data.ARTS.len().to_i64() {
+        let a = arti(i)
+        if g.arts[i.to_u64()] || has(a.spfx, k.SPFX_NOGEN) { continue }
+        if align == k.A_NONE { if a.otyp == o.otyp { ok.push(i) } }
+        else if (a.aln == align || a.aln == k.A_NONE) && (a.race < 0 || !has(g.race().haters, mt(a.race).f2)) {
+            if a.role == g.role().mnum { ok = [i]; break }
+            ok.push(i)
+        }
+    }
+    if ok.len() == 0 { return }
+    let i = ok[g.rn2(ok.len().to_i64()).to_u64()]
+    let a = arti(i)
+    if o.otyp != a.otyp { let n = g.mksobj(a.otyp, true, false); o = move n }
+    o.art = i
+    o.name = a.name.clone()
+    o.quan = 1
+    if align != k.A_NONE { o.spe = max(a.gen_spe, 0) }
+    g.arts[i.to_u64()] = true
+}
+
+// ---- appearance shuffling ---------------------------------------------------------------
+
+priv fn Game.shuffle_range(mut g: Game, lo: i64, hi: i64, mat: bool) {
+    for j in lo..hi + 1 {
+        let i = j + g.rn2(hi - j + 1)
+        let (a, b) = (j.to_u64(), i.to_u64())
+        if a == b { continue }
+        let d = g.info[a].desc; g.info[a].desc = g.info[b].desc; g.info[b].desc = d
+        let c = g.info[a].color; g.info[a].color = g.info[b].color; g.info[b].color = c
+        if mat { let m = g.info[a].mat; g.info[a].mat = g.info[b].mat; g.info[b].mat = m }
+    }
+}
+pub fn Game.init_objects(mut g: Game) {
+    g.info = []
+    for i in 0..k.NUM_OBJECTS { let t = ot(i); g.info.push(ObjInfo { desc: i, known: t.known, color: t.color, mat: t.mat, dir: t.dir, prob: t.prob }) }
+    if g.one(2) { g.info[k.TURQUOISE.to_u64()].desc = k.SAPPHIRE; g.info[k.TURQUOISE.to_u64()].color = ot(k.SAPPHIRE).color }
+    if g.one(2) { g.info[k.AQUAMARINE.to_u64()].desc = k.SAPPHIRE; g.info[k.AQUAMARINE.to_u64()].color = ot(k.SAPPHIRE).color }
+    let f: i64 = match g.rn2(4) { 1 => k.SAPPHIRE, 2 => k.DIAMOND, 3 => k.EMERALD, _ => k.FLUORITE }
+    g.info[k.FLUORITE.to_u64()].desc = f
+    g.info[k.FLUORITE.to_u64()].color = ot(f).color
+    // Gems get rarer kinds deeper down; this is the first level's mix.
+    g.set_gem_probs(1)
+    g.shuffle_range(k.AMULET_OF_ESP, k.AMULET_OF_YENDOR - 2, true)
+    g.shuffle_range(k.POT_GAIN_ABILITY, k.POT_WATER - 1, true)
+    let (r0, r1) = g.class_bounds(k.RING_CLASS)
+    g.shuffle_range(r0, r1, true)
+    let (w0, w1) = g.class_bounds(k.WAND_CLASS)
+    g.shuffle_range(w0, w1, true)
+    g.shuffle_range(k.SCR_ENCHANT_ARMOR, k.SCR_MAIL - 1, true)
+    g.shuffle_range(k.SPE_DIG, k.SPE_BLANK_PAPER - 1, true)
+    g.shuffle_range(k.HELMET, k.HELM_OF_TELEPATHY, false)
+    g.shuffle_range(k.LEATHER_GLOVES, k.GAUNTLETS_OF_DEXTERITY, false)
+    g.shuffle_range(k.CLOAK_OF_PROTECTION, k.CLOAK_OF_DISPLACEMENT, false)
+    g.shuffle_range(k.SPEED_BOOTS, k.LEVITATION_BOOTS, false)
+}
+pub fn Game.set_gem_probs(mut g: Game, depth: i64) {
+    let first = max(9 - depth / 3, 0)
+    let (lo, _) = g.class_bounds(k.GEM_CLASS)
+    for j in 0..9i64 { if lo + j <= k.JACINTH + 20 { let i = (lo + j).to_u64(); g.info[i].prob = if j < first { 0 } else { (171 + j - first) / (9 - first) } } }
+}

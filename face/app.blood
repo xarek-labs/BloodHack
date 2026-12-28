@@ -1,0 +1,568 @@
+/// The program as the player meets it: which screen is showing, what is open over it, and what
+/// each key and click does. The host only draws the grid, passes keys and clicks in, and keeps
+/// the files that `effects` hands it. 2026-12-28; see LICENSE.
+namespace face
+
+// Keys beyond the printable characters. Ctrl and Alt arrive as modifiers.
+pub const K_BACK: u32 = 8
+pub const K_TAB: u32 = 9
+pub const K_ENTER: u32 = 13
+pub const K_ESC: u32 = 27
+pub const K_DEL: u32 = 127
+pub const K_LEFT: u32 = 0xF001
+pub const K_RIGHT: u32 = 0xF002
+pub const K_UP: u32 = 0xF003
+pub const K_DOWN: u32 = 0xF004
+pub const K_HOME: u32 = 0xF005
+pub const K_END: u32 = 0xF006
+pub const K_PGUP: u32 = 0xF007
+pub const K_PGDN: u32 = 0xF008
+/// The numeric keypad: `K_PAD + n`.
+pub const K_PAD: u32 = 0xF010
+pub const M_SHIFT: u32 = 1
+pub const M_CTRL: u32 = 2
+pub const M_ALT: u32 = 4
+
+/// Something only the host can do.
+pub enum Effect { Store { key: str, bytes: Vec<u8> }, Remove { key: str }, Quit, Export { name: str, bytes: Vec<u8> }, Import, Zoom { step: i64 } }
+
+@derive(Copy, Eq)
+pub enum Page { Title, Create, Play, Dead }
+
+// What can be open over a page.
+pub const P_PALETTE: i64 = 1
+pub const P_BAG: i64 = 2
+pub const P_ITEM: i64 = 3
+pub const P_LOG: i64 = 4
+pub const P_READ: i64 = 5
+pub const P_OPTIONS: i64 = 6
+pub const P_SQUARE: i64 = 7
+pub const P_ASK: i64 = 8
+pub const P_SAVES: i64 = 9
+pub const P_SCORES: i64 = 10
+pub const P_CONFIRM: i64 = 11
+pub const P_EDIT: i64 = 12
+pub const P_TITLE: i64 = 13
+pub const P_CREATE: i64 = 14
+pub const P_DEAD: i64 = 15
+pub struct Panel { kind: i64 = 0, sel: i64 = 0, top: i64 = 0, filter: str = "", id: i64 = 0, x: i64 = 0, y: i64 = 0, title: str = "", text: str = "", marks: Vec<(i64, i64)> = [], n: i64 = 0, all: bool = false }
+
+/// One line of a list.
+pub struct Row { id: i64 = 0, key: u32 = 0, text: str = "", note: str = "", head: bool = false, dim: bool = false, on: bool = false, icon: u32 = 0, tint: u32 = 0 }
+
+/// A line in the list of saved games.
+@derive(bind.Pack)
+pub struct Slot { key: str = "", name: str = "", what: str = "", place: str = "", turn: i64 = 0, level: i64 = 0, when: str = "", order: i64 = 0 }
+@derive(bind.Pack)
+pub struct Score { name: str = "", what: str = "", death: str = "", score: i64 = 0, turn: i64 = 0, level: i64 = 0, depth: i64 = 0, when: str = "", won: bool = false }
+/// What stays between games.
+@derive(bind.Pack)
+pub struct Prefs { opts: nh.Options = nh.Options {}, setup: nh.Setup = nh.Setup {}, played: i64 = 0, helped: bool = false }
+
+pub struct File { key: str = "", bytes: Vec<u8> = [] }
+
+pub struct App {
+    page: Page = .Title, w: i64 = 80, h: i64 = 24, touch: bool = false, native: bool = false,
+    s: nh.Session = nh.Session {}, slot: str = "", dirty: bool = false, since: i64 = 0,
+    panels: Vec<Panel> = [], prefs: Prefs = Prefs {}, scores: Vec<Score> = [], saves: Vec<Slot> = [], files: Vec<File> = [],
+    seed: u64 = 1, moon: i64 = 3, friday: bool = false, night: bool = false, today: str = "",
+    effects: Vec<Effect> = [], hover: nh.Pos = nh.Pos { x: - 1, y: 0 }, cursor: nh.Pos = nh.Pos {}, count: i64 = 0,
+    seen: u64 = 0, lastn: i64 = 0, grid: Grid = Grid {}, vx: i64 = 0, vy: i64 = 0, vw: i64 = 0, vh: i64 = 0, mx: i64 = 0, my: i64 = 0, note: str = "", lastask: i64 = 0,
+}
+
+// ---- starting and keeping ---------------------------------------------------------------
+
+/// The host hands over each file it kept, then calls `start`.
+pub fn App.give(mut a: App, key: str, bytes: [u8]) {
+    let v: Vec<u8> = bytes.to_vec()
+    if key == "options" { let r: Option<Prefs> = try unpack_prefs(bytes); if r is .Some(p) { a.prefs = move p } }
+    else if key == "scores" { let r: Option<Vec<Score>> = try unpack_scores(bytes); if r is .Some(p) { a.scores = move p } }
+    else if key.starts_with("save-") { let r: Option<Slot> = try save_head(bytes); if r is .Some(q) { q.key = key.clone(); a.saves.push(move q); a.files.push(File { key: key.clone(), bytes: move v }) } }
+}
+/// Tells the program the player's local date and hour. The moon, the hour and an unlucky Friday
+/// matter to a game begun now.
+pub fn App.clock(mut a: App, year: i64, month: i64, day: i64, hour: i64) {
+    let leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0
+    let gone: Vec<i64> = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    let yday = gone[clamp(month - 1, 0, 11).to_u64()] + (if leap && month > 2 { 1 } else { 0 }) + day - 1
+    let golden = (year - 1900) % 19 + 1
+    let epact = (11 * golden + 18) % 30
+    if epact == 25 && golden > 11 || epact == 24 { epact += 1 }
+    a.moon = ((yday + epact) * 6 + 11) % 177 / 22 % 8
+    // 1 January 1900 was a Monday.
+    let days = (year - 1900) * 365 + (year - 1901) / 4 - (year - 1901) / 100 + (year - 1601) / 400 + yday
+    a.friday = day == 13 && (days + 1) % 7 == 5
+    a.night = hour < 6 || hour > 21
+    a.today = "$year-${two(month)}-${two(day)}"
+}
+pub fn App.start(mut a: App) { a.sort_saves(); a.page = .Title; a.panels = [Panel { kind: P_TITLE }] }
+fn App.sort_saves(mut a: App) { a.saves.sort_by({ p, q => if p.order > q.order { std.Ordering.Less } else if p.order < q.order { std.Ordering.Greater } else { std.Ordering.Equal } }) }
+fn unpack_prefs(b: [u8]) -> Prefs fails { std.Malformed, bind.TooLarge } { let r = bind.reader(b)?; bind.Pack.unpack(b, mut r)? }
+fn unpack_scores(b: [u8]) -> Vec<Score> fails { std.Malformed, bind.TooLarge } { let r = bind.reader(b)?; bind.Pack.unpack(b, mut r)? }
+
+const MAGIC: [u8; 4] = [66, 72, 83, 86]
+const SAVE_VERSION: u8 = 2
+/// A saved game: a short heading that can be read by itself, then the game, compressed.
+pub fn save_bytes(g: nh.Game, head: Slot) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for b in MAGIC { out.push_byte(b) }
+    out.push_byte(SAVE_VERSION)
+    let h: Vec<u8> = []
+    head.pack(mut h.items)
+    out.push_u32_le(h.len().to_u32())
+    out.push_bytes(h)
+    let raw: Vec<u8> = []
+    g.pack(mut raw.items)
+    out.push_u32_le(raw.len().to_u32())
+    let z = std.compress.deflate.deflate(raw)
+    out.push_bytes(z)
+    out.into_vec()
+}
+fn le32(b: [u8], at: u64) -> u64 { b[at].to_u64() | b[at + 1].to_u64() << 8u64 | b[at + 2].to_u64() << 16u64 | b[at + 3].to_u64() << 24u64 }
+fn save_head(b: [u8]) -> Slot fails { std.Malformed, bind.TooLarge } {
+    if b.len() < 13 || b[0] != 66 || b[1] != 72 || b[2] != 83 || b[3] != 86 || b[4] != SAVE_VERSION { fail std.Malformed { at: 0 } }
+    let n = le32(b, 5)
+    if n > b.len() - 13 { fail std.Malformed { at: 0 } }
+    let part = b[9..9 + n]
+    let r = bind.reader(part)?
+    bind.Pack.unpack(part, mut r)?
+}
+fn save_game(b: [u8]) -> nh.Game fails { std.Malformed, bind.TooLarge, std.compress.deflate.Error } {
+    let _ = save_head(b)?
+    let at = 9 + le32(b, 5)
+    if at + 4 > b.len() { fail std.Malformed { at: 0 } }
+    let size = le32(b, at)
+    if size > 64_000_000 { fail std.Malformed { at: 0 } }
+    let raw = std.compress.deflate.inflate_raw(b[at + 4..], size + 16)?
+    let r = bind.reader_with_limit(raw, 64_000_000)?
+    bind.Pack.unpack(raw, mut r)?
+}
+/// Writes the current game out if anything has happened since the last time. The host may call
+/// this at any moment; a question left open is asked again after loading.
+pub fn App.keep(mut a: App) {
+    if a.page != .Play || a.s.over || !a.dirty || a.slot.len() == 0 { return }
+    a.dirty = false
+    a.since = 0
+    let g = a.s.base
+    let head = Slot { key: a.slot.clone(), name: g.u.name.clone(), what: "${g.race().adj} ${g.role_name()}", place: place_name(g), turn: g.moves, level: g.u.level, when: a.today.clone(), order: a.prefs.played * 1_000_000 + g.moves }
+    let b = save_bytes(g, head)
+    a.remember(a.slot.clone(), b)
+    a.effects.push(.Store { key: a.slot.clone(), bytes: move b })
+    let i: u64 = 0
+    while i < a.saves.len() { if a.saves[i].key == a.slot { let _ = a.saves.swap_remove(i) ?? Slot {}; } else { i += 1 } }
+    a.saves.push(move head)
+    a.sort_saves()
+}
+fn App.remember(mut a: App, key: str, b: Vec<u8>) { for i in 0..a.files.len() { if a.files[i].key == key { a.files[i].bytes = b.clone(); return } }; a.files.push(File { key: key.clone(), bytes: b.clone() }) }
+fn App.forget(mut a: App, key: str) {
+    let i: u64 = 0
+    while i < a.saves.len() { if a.saves[i].key == key { let _ = a.saves.swap_remove(i) ?? Slot {}; } else { i += 1 } }
+    i = 0
+    while i < a.files.len() { if a.files[i].key == key { let _ = a.files.swap_remove(i) ?? File {}; } else { i += 1 } }
+    a.sort_saves()
+    a.effects.push(.Remove { key: key.clone() })
+}
+fn App.keep_prefs(mut a: App) { let b: Vec<u8> = []; a.prefs.pack(mut b.items); a.effects.push(.Store { key: "options", bytes: move b }) }
+fn App.keep_scores(mut a: App) { let b: Vec<u8> = []; a.scores.pack(mut b.items); a.effects.push(.Store { key: "scores", bytes: move b }) }
+fn App.load(mut a: App, key: str) {
+    for i in 0..a.files.len() {
+        if a.files[i].key != key { continue }
+        let r: Option<nh.Game> = try save_game(a.files[i].bytes)
+        if r is .Some(g) { a.s = nh.open_session(move g); a.s.base.opts = a.prefs.opts.clone(); a.s.now.opts = a.prefs.opts.clone(); a.slot = key.clone(); a.enter_play(); a.note = "Welcome back." }
+        else { a.read("That save can't be read", "It may come from another version of BloodHack, or be damaged. It has been left where it is.") }
+        return
+    }
+}
+/// A saved game the player brought from elsewhere.
+pub fn App.bring(mut a: App, bytes: [u8]) {
+    let r: Option<Slot> = try save_head(bytes)
+    let g: Option<nh.Game> = try save_game(bytes)
+    if r is .Some(h) && g is .Some(game) {
+        a.prefs.played += 1
+        a.keep_prefs()
+        let key = "save-${a.seed}-${a.prefs.played}"
+        h.key = key.clone()
+        // The other machine counted its games separately. Here it is the latest.
+        for s in a.saves { h.order = nh.max(h.order, s.order + 1) }
+        let kept = save_bytes(game, h)
+        a.files.push(File { key: key.clone(), bytes: kept.clone() })
+        a.effects.push(.Store { key, bytes: move kept })
+        a.saves.push(move h)
+        a.sort_saves()
+        for i in 0..a.panels.len() { a.panels[i].sel = 0; a.panels[i].top = 0 }
+    } else { a.read("That is not a saved game", "BloodHack could not read the file. Nothing was changed.") }
+}
+pub fn place_name(g: nh.Game) -> str { let d = g.dgn[g.lvl.id.dnum.to_u64()].name.clone(); if g.depth() < 0 { "${nh.depth_word(g.depth())}, ${d}" } else { "level ${g.depth()}, ${d}" } }
+
+// ---- panels -----------------------------------------------------------------------------
+
+fn App.open(mut a: App, move p: Panel) { a.panels.push(move p) }
+fn App.back(mut a: App) { let _ = a.panels.pop() ?? Panel {}; }
+fn App.kind(a: App) -> i64 { if a.panels.len() > 0 { a.panels[a.panels.len() - 1].kind } else { 0 } }
+fn App.read(mut a: App, title: str, text: str) { a.open(Panel { kind: P_READ, title: title.clone(), text: text.clone() }) }
+fn App.enter_play(mut a: App) { a.page = .Play; a.panels = []; a.count = 0; a.seen = a.s.now.msgs.len(); a.hover = nh.Pos { x: - 1, y: 0 }; a.look_for_news() }
+/// Whether letters typed now are text, so that a phone should show its keyboard.
+pub fn App.typing(a: App) -> bool {
+    match a.kind() { P_EDIT => true, P_PALETTE => true, P_ASK => if a.s.ask is .Some(q) { q is .Text { .. } } else { false }, _ => false }
+}
+
+// ---- playing ----------------------------------------------------------------------------
+
+fn App.order(mut a: App, o: nh.Order) {
+    a.note = ""
+    if a.s.ask is .Some(_) { return }
+    a.seen = a.s.now.msgs.len()
+    a.lastn = if a.seen > 0 { a.s.now.msgs[a.seen - 1].count } else { 0 }
+    let q = o.clone()
+    if a.count > 0 { q.n = a.count }
+    a.count = 0
+    a.s.run(q)
+    a.after()
+}
+fn App.op(mut a: App, op: i64) { a.order(nh.Order { op }) }
+fn App.reply(mut a: App, move x: nh.Answer) { while a.kind() == P_ASK { a.back() }; a.s.answer(move x); a.after() }
+/// What the game has to show after a command: a question, pages to read, or the end.
+fn App.after(mut a: App) {
+    a.dirty = true
+    a.since += 1
+    a.look_for_news()
+    if a.s.over && a.page == .Play { a.finish() } else if a.since >= 25 && a.s.ask is .None { a.keep() }
+}
+fn App.look_for_news(mut a: App) {
+    if a.s.ask is .Some(q) {
+        a.cursor = nh.Pos { x: a.s.now.u.x, y: a.s.now.u.y }
+        let sel: i64 = 0
+        let title: str = ""
+        match q { .Page { title: t, .. } => title = t.clone(), _ => () }
+        a.open(Panel { kind: P_ASK, sel, title })
+        a.first_row()
+    } else if a.s.now.leaves.len() > 0 {
+        // Newest at the bottom of the pile, so they are read in order.
+        let v: Vec<Panel> = []
+        for l in a.s.now.leaves { v.push(Panel { kind: P_READ, title: l.title.clone(), text: l.text.clone() }) }
+        a.s.now.leaves = []
+        while v.len() > 0 { let p = v.pop() ?? Panel {}; a.open(move p) }
+    }
+}
+/// Puts the marker on the first line that can be chosen.
+fn App.first_row(mut a: App) { let v = a.rows(); for i in 0..v.len() { if !v[i].head { let n = a.panels.len() - 1; a.panels[n].sel = i.to_i64(); return } } }
+fn App.finish(mut a: App) {
+    let g = a.s.now
+    let e = g.over ?? nh.Ending {}
+    a.scores.push(Score { name: g.u.name.clone(), what: "${g.race().adj} ${g.role_name()}", death: e.text.clone(), score: e.score, turn: e.turn, level: g.u.level, depth: g.deepest(), when: a.today.clone(), won: e.won })
+    a.scores.sort_by({ p, q => if p.score > q.score { std.Ordering.Less } else if p.score < q.score { std.Ordering.Greater } else { std.Ordering.Equal } })
+    a.scores.truncate(50)
+    a.keep_scores()
+    if a.slot.len() > 0 { let k1 = a.slot.clone(); a.forget(k1) }
+    a.slot = ""
+    a.page = .Dead
+    let keep: Vec<Panel> = [Panel { kind: P_DEAD }]
+    for p in a.panels { if p.kind == P_READ { keep.push(Panel { kind: P_READ, title: p.title.clone(), text: p.text.clone() }) } }
+    a.panels = move keep
+}
+fn App.begin(mut a: App) {
+    a.prefs.played += 1
+    a.keep_prefs()
+    a.seed = a.seed.wrapping_mul(6364136223846793005).wrapping_add(a.prefs.played.to_u64() * 2 + 1)
+    a.s = nh.open_session(nh.new_game(a.seed, a.prefs.setup, a.prefs.opts, a.moon, a.friday, a.night))
+    a.slot = "save-${a.seed}-${a.prefs.played}"
+    a.enter_play()
+    a.seen = 0
+    a.dirty = true
+    a.keep()
+    if !a.prefs.helped { a.prefs.helped = true; a.keep_prefs(); a.read("Welcome to the Mazes of Menace", if a.touch { FIRST_WORDS_TOUCH } else { FIRST_WORDS }) }
+}
+/// Whether message `i` came, or was said again, since the last command.
+fn App.fresh(a: App, i: u64) -> bool { i >= a.seen || i + 1 == a.seen && a.s.now.msgs[i].count > a.lastn }
+const FIRST_WORDS_TOUCH: str = r#"It is written in the Book of The Open Vein: deep below lies the Amulet of Yendor, and your god would like it back.
+
+Your pet is beside you. The staircase you stand on leads out; the way to glory is down.
+
+  Swipe        run that way
+  Tap a place  walk there, or attack
+  Tap yourself see what you can do here
+  Hold         see what something is
+  Explore      walk on by yourself
+  Bag          use what you carry
+  More         find any command
+
+Your game is saved on this device as you play."#
+const FIRST_WORDS: str = r#"It is written in the Book of The Open Vein: deep below lies the Amulet of Yendor, and your god would like it back.
+
+Your pet is beside you. The staircase you stand on leads out; the way to glory is down.
+
+  Arrow keys, hjklyubn or a click  walk, attack and open doors
+  Tab     explore by yourself, one place at a time
+  >       go to the stairs down, then take them
+  i       see and use what you carry
+  ,       pick up what is here
+  s       search for hidden things,  Z  rest
+  #       search every command by name
+  ?       help
+
+Click or press ; on anything to find out what it is. Your game is saved as you play.
+
+Press Esc or click outside to begin."#
+
+// ---- keys -------------------------------------------------------------------------------
+
+/// A direction for a key, as an index into the eight directions, or -1.
+fn dir_of(c: u32) -> i64 {
+    match c {
+        0xF001 | 104 | 72 | 0xF014 => 0, 121 | 89 | 0xF017 => 1, 0xF003 | 107 | 75 | 0xF018 => 2, 117 | 85 | 0xF019 => 3,
+        0xF002 | 108 | 76 | 0xF016 => 4, 110 | 78 | 0xF013 => 5, 0xF004 | 106 | 74 | 0xF012 => 6, 98 | 66 | 0xF011 => 7, 0xF005 => 1, 0xF007 => 3, 0xF008 => 5, 0xF006 => 7,
+        _ => - 1,
+    }
+}
+pub fn App.key(mut a: App, c0: u32, mods: u32) {
+    let c = c0
+    // The keypad's digits are directions in play and digits when typing.
+    if (a.typing() || a.kind() == P_ASK && a.wants_count()) && c >= K_PAD && c <= K_PAD + 9 { c = 48 + (c - K_PAD) }
+    if a.panels.len() == 0 { if a.page == .Play { a.play_key(c, mods) }; return }
+    if a.kind() == P_ASK { a.ask_key(c, mods); return }
+    a.panel_key(c, mods)
+}
+fn App.wants_count(a: App) -> bool { if a.s.ask is .Some(q) { match q { .Item { count, .. } => count, .Menu { multi, .. } => multi, _ => false } } else { false } }
+fn App.play_key(mut a: App, c: u32, mods: u32) {
+    if c == K_ESC { a.count = 0; a.note = ""; return }
+    if mods & M_CTRL == 0 && mods & M_ALT == 0 && c >= 48 && c <= 57 { a.count = min(a.count * 10 + (c - 48).to_i64(), 9999); return }
+    let d = dir_of(c)
+    if d >= 0 && (mods & (M_CTRL | M_ALT) == 0 || c >= 0xF000) {
+        let far = mods & M_SHIFT != 0 && c >= 0xF000 || c >= 65 && c <= 90
+        a.order(nh.Order { op: if mods & M_CTRL != 0 { nh.OP_RUN } else if far { nh.OP_RUN } else { nh.OP_STEP }, dx: nh.dx(d), dy: nh.dy(d) })
+        return
+    }
+    if c == K_PAD + 5 { a.op(nh.OP_WAIT); return }
+    if c == K_ENTER { a.square_menu(a.s.now.u.x, a.s.now.u.y); return }
+    let q: u32 = c
+    if mods & M_CTRL != 0 && c >= 97 && c <= 122 { q = c - 96 } else if mods & M_ALT != 0 && c < 128 { q = c + 128 }
+    if q > 255 { return }
+    let op = nh.cmd_for_key(q.to_u8())
+    if op == 0 { if c > 32 && c < 127 { a.note = "Nothing is bound to that key. Press ? for help or # to search the commands." }; return }
+    a.run_op(op)
+}
+/// Runs a command from a key, a button or the list of commands.
+fn App.run_op(mut a: App, op: i64) {
+    match op {
+        nh.OP_BAG => { a.open(Panel { kind: P_BAG }); a.first_row() }
+        nh.OP_LOG => { let n = a.s.now.msgs.len().to_i64(); a.open(Panel { kind: P_LOG, top: n }) }
+        nh.OP_HELP => a.read("How to play", help_text()),
+        nh.OP_OPTIONS => a.open(Panel { kind: P_OPTIONS }),
+        nh.OP_SAVE => { a.dirty = true; a.keep(); a.start() }
+        nh.OP_PALETTE => { a.open(Panel { kind: P_PALETTE }); a.first_row() }
+        _ => a.op(op),
+    }
+}
+/// Everything that can be done about one square.
+fn App.square_menu(mut a: App, x: i64, y: i64) { if a.page != .Play || !nh.isok(x, y) { return }; a.open(Panel { kind: P_SQUARE, x, y }); a.first_row() }
+
+/// Keys for a list or a page of text.
+fn App.panel_key(mut a: App, c: u32, mods: u32) {
+    let n = a.panels.len() - 1
+    let kd = a.panels[n].kind
+    if c == K_ESC { a.close_panel(); return }
+    if kd == P_READ || kd == P_LOG {
+        let page = max(a.h - 10, 3)
+        if c == K_DOWN || c == 106 { a.panels[n].top += 1 } else if c == K_UP || c == 107 { a.panels[n].top -= 1 } else if c == K_PGDN || c == 32 { let was = a.panels[n].top; a.panels[n].top += page; if c == 32 && a.panels[n].n > 0 && was + a.panels[n].n >= a.panels[n].id { a.close_panel() } } else if c == K_PGUP { a.panels[n].top -= page } else if c == K_HOME { a.panels[n].top = 0 } else if c == K_END { a.panels[n].top = 99999 } else if c == K_ENTER || c == 113 { a.close_panel() }
+        return
+    }
+    if kd == P_EDIT {
+        if c == K_ENTER { a.edited() } else { let t = std.mem.replace(mut a.panels[n].text, ""); type_into(mut t, c, 60); a.panels[n].text = move t }
+        return
+    }
+    if kd == P_PALETTE && c != K_ENTER && c < 0xF000 && c != K_TAB {
+        let t = std.mem.replace(mut a.panels[n].filter, "")
+        type_into(mut t, c, 30)
+        a.panels[n].filter = move t
+        a.panels[n].top = 0
+        a.first_row()
+        return
+    }
+    let v = a.rows()
+    if a.list_move(c, v) { return }
+    if c == K_ENTER || c == 32 { let i = a.panels[n].sel; if i >= 0 && i < v.len().to_i64() { a.choose(v[i.to_u64()].id, c) }; return }
+    if kd == P_CREATE && (c == K_LEFT || c == K_RIGHT) || kd == P_OPTIONS && (c == K_LEFT || c == K_RIGHT) { let i = a.panels[n].sel; if i >= 0 && i < v.len().to_i64() { a.choose(v[i.to_u64()].id, c) }; return }
+    for i in 0..v.len() { if v[i].key == c && c != 0 && !v[i].head { a.panels[n].sel = i.to_i64(); a.choose(v[i].id, K_ENTER); return } }
+    if kd == P_BAG { let op = nh.cmd_for_key(if c < 128 { c.to_u8() } else { 0u8 }); let _ = op; }
+    let _ = mods
+}
+/// Moves the marker of a list. True if the key was for that.
+fn App.list_move(mut a: App, c: u32, v: Vec<Row>) -> bool {
+    let n = a.panels.len() - 1
+    let step: i64 = if c == K_DOWN || c == K_PAD + 2 { 1 } else if c == K_UP || c == K_PAD + 8 { - 1 } else if c == K_PGDN { 10 } else if c == K_PGUP { - 10 } else if c == K_HOME { - 9999 } else if c == K_END { 9999 } else { 0 }
+    if step == 0 { return false }
+    let len = v.len().to_i64()
+    if len == 0 { return true }
+    let i = a.panels[n].sel + step
+    if step.abs() == 1 { if i < 0 { i = len - 1 } else if i >= len { i = 0 } } else { i = clamp(i, 0, len - 1) }
+    let dir: i64 = if step > 0 { 1 } else { - 1 }
+    for _ in 0..len { if !v[i.to_u64()].head { break }; i += dir; if i < 0 { i = len - 1 } else if i >= len { i = 0 } }
+    a.panels[n].sel = i
+    true
+}
+fn type_into(mut t: str, c: u32, most: u64) {
+    if c == K_BACK || c == K_DEL { if t.len() > 0 { let e = t.len() - 1; while e > 0 && t.byte(e) >= 0x80 && t.byte(e) < 0xC0 { e -= 1 }; let r: str = t[0..e].clone(); t = move r } }
+    else if c >= 32 && c < 127 && t.len() < most { t.push_byte(c.to_u8()) }
+}
+fn App.close_panel(mut a: App) {
+    let kd = a.kind()
+    if kd == P_TITLE { if a.native { a.effects.push(.Quit) }; return }
+    if kd == P_DEAD { a.start(); return }
+    if kd == P_CREATE { a.keep_prefs(); a.start(); return }
+    if kd == P_OPTIONS { a.keep_prefs(); if a.page == .Play { a.s.base.opts = a.prefs.opts.clone(); a.s.now.opts = a.prefs.opts.clone() } }
+    a.back()
+}
+
+// ---- answering --------------------------------------------------------------------------
+
+fn App.ask_key(mut a: App, c: u32, mods: u32) {
+    let Some(q0) = a.s.ask else { a.back(); return }
+    let q = q0.clone()
+    let n = a.panels.len() - 1
+    if c == K_ESC { a.reply(.Cancel); return }
+    match q {
+        .Page { .. } => { if c == K_ENTER || c == 32 { a.reply(.Ok) } else if c == K_DOWN || c == 106 { a.panels[n].top += 1 } else if c == K_UP || c == 107 { a.panels[n].top -= 1 } else if c == K_PGDN { a.panels[n].top += 10 } else if c == K_PGUP { a.panels[n].top -= 10 } }
+        .Yn { choices, def, .. } => {
+            if c == K_ENTER || c == 32 { a.reply(.Key(def)); return }
+            for i in 0..choices.len() { if choices.byte(i).to_u32() == c || c >= 65 && c <= 90 && choices.byte(i).to_u32() == c + 32 { a.reply(.Key(choices.byte(i))); return } }
+        }
+        .Dir { .. } => {
+            let d = dir_of(c)
+            if d >= 0 && c != 0 { a.reply(.Dir { dx: nh.dx(d), dy: nh.dy(d), dz: 0 }) }
+            else if c == 46 || c == 115 || c == K_ENTER || c == K_PAD + 5 { a.reply(.Dir { dx: 0, dy: 0, dz: 0 }) }
+            else if c == 60 { a.reply(.Dir { dx: 0, dy: 0, dz: - 1 }) } else if c == 62 { a.reply(.Dir { dx: 0, dy: 0, dz: 1 }) }
+        }
+        .Text { .. } => { if c == K_ENTER { let t = a.panels[n].text.clone(); a.reply(.Text(move t)) } else { let t = std.mem.replace(mut a.panels[n].text, ""); type_into(mut t, c, 100); a.panels[n].text = move t } }
+        .Where { .. } => {
+            let far: i64 = if mods & M_SHIFT != 0 && c >= 0xF000 || c >= 65 && c <= 90 { 8 } else { 1 }
+            let d = dir_of(c)
+            if c == K_ENTER || c == 46 || c == 32 || c == 44 || c == K_PAD + 5 { let p = a.cursor; a.reply(.Where { x: p.x, y: p.y }) }
+            else if c == 109 || c == 77 || c == K_TAB { a.jump_to(1, c == 77 || mods & M_SHIFT != 0) } else if c == 111 || c == 79 { a.jump_to(2, c == 79) } else if c == 100 || c == 68 { a.jump_to(3, c == 68) } else if c == 60 || c == 62 { a.jump_to(4, c == 60) }
+            else if c == 64 { a.cursor = nh.Pos { x: a.s.now.u.x, y: a.s.now.u.y } }
+            else if d >= 0 { a.cursor.x = clamp(a.cursor.x + nh.dx(d) * far, 1, nh.COLNO - 1); a.cursor.y = clamp(a.cursor.y + nh.dy(d) * far, 0, nh.ROWNO - 1) }
+        }
+        .Item { count, hands, .. } => {
+            if c == 42 || c == 63 { a.panels[n].all = !a.panels[n].all; a.first_row(); return }
+            if c == 45 && hands { a.reply(.Item { let_: 45, n: 0 }); return }
+            if count && c >= 48 && c <= 57 { a.panels[n].n = min(a.panels[n].n * 10 + (c - 48).to_i64(), 9999); return }
+            let v = a.rows()
+            if a.list_move(c, v) { return }
+            if c == K_ENTER || c == 32 { let i = a.panels[n].sel; if i >= 0 && i < v.len().to_i64() && !v[i.to_u64()].head { let id = v[i.to_u64()].id; a.reply(.Item { let_: id.to_u8(), n: a.panels[n].n }) }; return }
+            // Any letter in the pack will do; the game says so if it makes no sense.
+            if c < 128 { let ok = c == 36; for o in a.s.now.inv { if o.let_.to_u32() == c { ok = true } }; if ok { a.reply(.Item { let_: c.to_u8(), n: a.panels[n].n }) } }
+        }
+        .Menu { multi, items, .. } => {
+            let v = a.rows()
+            if a.list_move(c, v) { return }
+            if multi {
+                if c == K_ENTER { let r: Vec<i64> = []; for (id, k1) in a.panels[n].marks { r.push(id); r.push(k1) }; if r.len() == 0 { let i = a.panels[n].sel; if a.panels[n].all { a.reply(.Cancel); return }; if i >= 0 && i < v.len().to_i64() && !v[i.to_u64()].head { r.push(v[i.to_u64()].id); r.push(a.panels[n].n) } }; if r.len() == 0 { a.reply(.Cancel) } else { a.reply(.Picks(move r)) }; return }
+                if c == 44 || c == 42 { a.panels[n].marks = []; for i in items { if !i.header && i.id != 0 { a.panels[n].marks.push((i.id, 0)) } }; return }
+                if c == 45 { a.panels[n].marks = []; a.panels[n].all = true; return }
+                if c >= 48 && c <= 57 { a.panels[n].n = min(a.panels[n].n * 10 + (c - 48).to_i64(), 99999); return }
+                if c == 32 { let i = a.panels[n].sel; if i >= 0 && i < v.len().to_i64() { a.mark(v[i.to_u64()].id) }; return }
+                for r in v { if r.key == c && c != 0 && !r.head { a.mark(r.id); return } }
+                return
+            }
+            if c == K_ENTER || c == 32 { let i = a.panels[n].sel; if i >= 0 && i < v.len().to_i64() && !v[i.to_u64()].head { let id = v[i.to_u64()].id; a.reply(.Picks([id, 0])) }; return }
+            for r in v { if r.key == c && c != 0 && !r.head { let id = r.id; a.reply(.Picks([id, 0])); return } }
+        }
+    }
+}
+fn App.mark(mut a: App, id: i64) {
+    let n = a.panels.len() - 1
+    if id == 0 { return }
+    let many = a.panels[n].n
+    a.panels[n].n = 0
+    a.panels[n].all = true
+    for i in 0..a.panels[n].marks.len() { let (q, _) = a.panels[n].marks[i]; if q == id { let _ = a.panels[n].marks.swap_remove(i) ?? (0, 0); if many == 0 { return }; break } }
+    a.panels[n].marks.push((id, many))
+}
+/// Moves the map cursor to the next monster, thing, door or staircase.
+fn App.jump_to(mut a: App, what: i64, back: bool) {
+    let g = a.s.now
+    let v: Vec<(i64, i64, i64)> = []
+    if g.screen.len() == 0 { return }
+    for y in 0..nh.ROWNO { for x in 1..nh.COLNO {
+        let w = g.screen[nh.tix(x, y)]
+        let q = nh.gkind(w)
+        let i = nh.gidx(w)
+        let ok = match what {
+            1 => q == nh.G_MON || q == nh.G_PET || q == nh.G_PEACE || q == nh.G_SENSED || q == nh.G_WARN,
+            2 => q == nh.G_OBJ || q == nh.G_CORPSE || q == nh.G_STATUE,
+            3 => q == nh.G_SYM && i >= k.S_ndoor && i <= k.S_hcdoor,
+            _ => q == nh.G_SYM && i >= k.S_upstair && i <= k.S_brdnladder || q == nh.G_ALTAR,
+        }
+        if ok { v.push((g.udist(x, y), x, y)) }
+    } }
+    if v.len() == 0 { return }
+    v.sort_by({ p, q => let (d, _, _) = p; let (e, _, _) = q; if d < e { std.Ordering.Less } else if d > e { std.Ordering.Greater } else { std.Ordering.Equal } })
+    let at: i64 = - 1
+    for i in 0..v.len() { let (_, x, y) = v[i]; if x == a.cursor.x && y == a.cursor.y { at = i.to_i64() } }
+    let len = v.len().to_i64()
+    at = if back { (at - 1 + len * 2) % len } else { (at + 1) % len }
+    let (_, x, y) = v[at.to_u64()]
+    a.cursor = nh.Pos { x, y }
+}
+
+// ---- the mouse and fingers --------------------------------------------------------------
+
+/// A click at a cell. `right` asks what can be done there instead of doing the usual thing.
+pub fn App.click(mut a: App, x: i64, y: i64, right: bool) {
+    let i = a.grid.hits.len()
+    while i > 0 {
+        i -= 1
+        let h = a.grid.hits[i]
+        if x < h.x || y < h.y || x >= h.x + h.w || y >= h.y + h.h { continue }
+        match h.act {
+            .Nothing => (),
+            .Key(c) => a.key(c, 0),
+            .Op(op) => { if a.s.ask is .Some(_) { a.reply(.Cancel) }; if op < 0 { a.key((0 - op).to_u32(), 0) } else { a.run_op(op) } }
+            .Row(r) => a.click_row(r),
+            .Back => a.key(K_ESC, 0),
+            .Map => a.click_map(x - a.mx + a.vx, y - a.my + a.vy, right),
+        }
+        return
+    }
+    if a.panels.len() > 0 { let kd = a.kind(); if kd == P_READ || kd == P_BAG || kd == P_ITEM || kd == P_LOG || kd == P_PALETTE || kd == P_SQUARE || kd == P_OPTIONS || kd == P_ASK { a.key(K_ESC, 0) } }
+}
+fn App.click_row(mut a: App, r: i64) {
+    let n = a.panels.len() - 1
+    a.panels[n].sel = r
+    if a.kind() == P_ASK { if a.s.ask is .Some(q) { if q is .Menu { multi: true, .. } { a.ask_key(32, 0); return } } }
+    a.key(K_ENTER, 0)
+}
+fn App.click_map(mut a: App, x: i64, y: i64, right: bool) {
+    if !nh.isok(x, y) { return }
+    if a.s.ask is .Some(q) {
+        let (ux, uy) = (a.s.now.u.x, a.s.now.u.y)
+        if q is .Where { .. } { a.cursor = nh.Pos { x, y }; a.reply(.Where { x, y }) }
+        else if q is .Dir { .. } { a.reply(.Dir { dx: nh.sgn(x - ux), dy: nh.sgn(y - uy), dz: 0 }) }
+        return
+    }
+    if a.panels.len() > 0 || a.page != .Play { return }
+    let (ux, uy) = (a.s.now.u.x, a.s.now.u.y)
+    if right || x == ux && y == uy { a.square_menu(x, y); return }
+    if nh.next2(x, y, ux, uy) { a.order(nh.Order { op: nh.OP_STEP, dx: x - ux, dy: y - uy }) } else { a.order(nh.Order { op: nh.OP_TRAVEL, at: nh.Pos { x, y } }) }
+}
+/// A swipe across the map walks that way.
+pub fn App.swipe(mut a: App, dx: i64, dy: i64) { if a.panels.len() == 0 && a.page == .Play { a.order(nh.Order { op: nh.OP_RUN, dx, dy }) } else if a.s.ask is .Some(q) { if q is .Dir { .. } { a.reply(.Dir { dx, dy, dz: 0 }) } else { a.wheel(0 - dy * 5) } } else { a.wheel(0 - dy * 5) } }
+pub fn App.point(mut a: App, x: i64, y: i64) {
+    let i = a.grid.hits.len()
+    a.hover.x = - 1
+    while i > 0 {
+        i -= 1
+        let h = a.grid.hits[i]
+        if x < h.x || y < h.y || x >= h.x + h.w || y >= h.y + h.h { continue }
+        match h.act {
+            .Map => { a.hover = nh.Pos { x: x - a.mx + a.vx, y: y - a.my + a.vy }; if a.s.ask is .Some(q) { if q is .Where { .. } && nh.isok(a.hover.x, a.hover.y) { a.cursor = a.hover } } }
+            .Row(r) => if a.panels.len() > 0 { let n = a.panels.len() - 1; a.panels[n].sel = r },
+            _ => (),
+        }
+        return
+    }
+}
+pub fn App.wheel(mut a: App, n: i64) {
+    if a.panels.len() == 0 { if a.page == .Play && n < 0 { a.run_op(nh.OP_LOG) }; return }
+    let i = a.panels.len() - 1
+    if a.kind() == P_READ || a.kind() == P_LOG || a.kind() == P_ASK && a.panels[i].title.len() > 0 { a.panels[i].top += n } else { for _ in 0..n.abs() { a.key(if n > 0 { K_DOWN } else { K_UP }, 0) } }
+}

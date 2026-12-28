@@ -1,0 +1,1078 @@
+/// Rays, explosions, and what wands and directed spells do. After NetHack's zap.c, explode.c
+/// and dbridge.c; a modified version, 2026-12-28; see LICENSE.
+namespace nh
+
+// ---- naming rays ------------------------------------------------------------------------
+
+/// Ray kinds are an element (0 missile, 1 fire, 2 cold, 3 sleep, 4 death, 5 lightning, 6 poison
+/// gas, 7 acid) plus where it came from: 0 a wand, 10 a spell, 20 a breath.
+pub const RAY_SPELL: i64 = 10
+pub const RAY_BREATH: i64 = 20
+/// The element for a damage type.
+pub fn ray_of(ad: i64) -> i64 { ad - k.AD_MAGM }
+/// What a dragon breathes.
+pub fn ray_name(ad: i64) -> str { match ad { k.AD_MAGM => "fragments", k.AD_FIRE => "fire", k.AD_COLD => "frost", k.AD_SLEE => "sleep gas", k.AD_DISN => "a disintegration blast", k.AD_ELEC => "lightning", k.AD_DRST => "poison gas", _ => "acid" } }
+/// What a ray looks like in flight.
+pub fn ray_text(kind: i64) -> str {
+    let e = kind % 10
+    if kind >= RAY_BREATH { return match e { 0 => "blast of missiles", 1 => "blast of fire", 2 => "blast of frost", 3 => "blast of sleep gas", 4 => "blast of disintegration", 5 => "blast of lightning", 6 => "blast of poison gas", _ => "blast of acid" } }
+    if kind >= RAY_SPELL { return match e { 0 => "magic missile", 1 => "fireball", 2 => "cone of cold", 3 => "sleep ray", 4 => "finger of death", 5 => "bolt of lightning", 6 => "poison spray", _ => "acid stream" } }
+    match e { 0 => "magic missile", 1 => "bolt of fire", 2 => "bolt of cold", 3 => "sleep ray", 4 => "death ray", 5 => "bolt of lightning", 6 => "poison spray", _ => "acid stream" }
+}
+/// Rays pass over anything that is not solid.
+pub fn zap_pos(t: i64) -> bool { t >= k.POOL }
+
+// ---- rays -------------------------------------------------------------------------------
+
+fn Game.ray_hits(mut g: Game, ac: i64, kind: i64, mine: bool) -> bool {
+    let chance = g.rn2(20)
+    let bonus = if mine && kind >= RAY_SPELL && kind < RAY_BREATH { g.spell_hit_bonus() } else { 0 }
+    if chance == 0 { return g.rnd(10) < ac + bonus }
+    3 - chance < (if ac >= 0 { ac } else { - g.rnd(- ac) }) + bonus
+}
+/// How well the hero aims attack spells.
+fn Game.spell_hit_bonus(g: Game) -> i64 {
+    let s = g.skill(k.P_ATTACK_SPELL)
+    let b: i64 = if s <= k.P_UNSKILLED { - 4 } else if s == k.P_BASIC { 0 } else if s == k.P_SKILLED { 2 } else { 3 }
+    let d = g.acurr(k.A_DEX)
+    b + (if d < 4 { - 3 } else if d < 6 { - 2 } else if d < 8 { - 1 } else if d < 14 { 0 } else { d - 14 })
+}
+/// Extra damage from a strong mind.
+pub fn Game.spell_dam(g: Game, d: i64) -> i64 {
+    let n = g.acurr(k.A_INT)
+    if n <= 9 { max(d - 3, 1) } else if g.u.level < 5 || n <= 13 { d } else if n <= 18 { d + 1 } else { d + 2 }
+}
+/// Sends a ray bouncing about. `from` is the monster's id, or 0 for the hero.
+pub fn Game.buzz(mut g: Game, kind: i64, nd: i64, x0: i64, y0: i64, dx0: i64, dy0: i64, from: i64) fails { Stop } {
+    let mine = from == 0
+    let e = kind % 10
+    let name = ray_text(kind)
+    let by = if mine { "" } else if g.mon_i(from) is .Some(q) { " from ${why(g, q)}" } else { "" }
+    let fireball = mine && kind == RAY_SPELL + 1
+    if g.u.swallowed {
+        if !mine { return }
+        if g.mon_i(g.u.stuck) is .Some(i) {
+            g.pline("The $name rips into ${g.mon_nam(i)}!")
+            g.ray_strikes(i, kind, nd, true)?
+        }
+        return
+    }
+    let range = g.rn1(7, 7)
+    let (x, y) = (x0, y0)
+    let (ddx, ddy) = (dx0, dy0)
+    if ddx == 0 && ddy == 0 { range = 1 }
+    while range > 0 {
+        range -= 1
+        let (px, py) = (x, y)
+        x += ddx
+        y += ddy
+        let solid = !isok(x, y) || g.typ(x, y) == k.STONE
+        if !solid {
+            if !fireball { range += g.ray_on_floor(x, y, kind, mine) }
+            if g.vision_stale { g.look_around() }
+            if g.mon_at(x, y) is .Some(i) {
+                if fireball { break }
+                let ac = g.lvl.mons[i].ac()
+                if g.ray_hits(ac, kind, mine) {
+                    if g.lvl.mons[i].reflects() {
+                        if g.sees_mon(i) { g.pline("The $name hits ${g.mon_nam(i)}. But it reflects from ${his(g.lvl.mons[i])} ${if g.lvl.mons[i].wears_type(k.SHIELD_OF_REFLECTION) { "shield" } else { "body" }}!") }
+                        ddx = - ddx
+                        ddy = - ddy
+                    } else {
+                        if g.sees_mon(i) { g.pline("The $name hits ${g.mon_nam(i)}${if e == 3 { "." } else { "!" }}") }
+                        g.ray_strikes(i, kind, nd, mine)?
+                    }
+                    range -= 2
+                } else if g.sees_mon(i) { g.say(.Dim, "The $name misses ${g.mon_nam(i)}.") }
+            } else if x == g.u.x && y == g.u.y && range >= 0 {
+                g.interrupt()
+                if g.ray_hits(g.u.ac, kind, false) {
+                    range -= 2
+                    g.bad("The $name hits you!")
+                    if g.reflects() {
+                        g.good(if g.blind() { "For some reason you are not affected." } else { "But it reflects from your ${g.mirror_part()}!" })
+                        ddx = - ddx
+                        ddy = - ddy
+                    } else { g.ray_hurts(kind, nd, "$name$by")? }
+                } else if !g.blind() { g.pline("The $name whizzes by you!") } else if e == 5 { g.pline("Your ${g.part("arm")} tingles.") }
+                if e == 5 && !g.resists(k.BLND_RES) { let n = g.d(nd, 50); if !g.blind() { g.bad("You are blinded by the flash!") }; g.make_blind(n, true) }
+            }
+        }
+        if solid || !zap_pos(g.typ(x, y)) || g.door_shut(x, y) && range >= 0 {
+            if fireball { x = px; y = py; break }
+            range -= 1
+            if range > 0 && isok(px, py) && g.cansee(px, py) { g.say(.Dim, "The $name bounces!") }
+            let odds: i64 = if solid { 10 } else if g.lvl.id.dnum == DN_MINES && is_wall(g.typ(x, y)) { 20 } else { 75 }
+            let (a, b) = g.bounce(x, y, ddx, ddy, odds)
+            ddx = a
+            ddy = b
+        }
+    }
+    if fireball { let d = g.d(12, 6); g.explode(x, y, 1, d, "a fireball", true)? }
+    g.settle_damage(match e { 1 => "burn away", 2 => "shatter", 4 => "disintegrate", _ => "destroy" })?
+}
+fn Game.mirror_part(g: Game) -> str { if g.worn_type(k.W_ARMS) == k.SHIELD_OF_REFLECTION { "shield" } else if g.worn_type(k.W_AMUL) == k.AMULET_OF_REFLECTION { "medallion" } else if g.wears(k.W_WEP) && g.wields_art(k.ART_DRAGONBANE) { "weapon" } else if g.wears(k.W_ARM) { "armor" } else { "scales" } }
+/// Which way a ray goes after hitting something solid.
+fn Game.bounce(mut g: Game, x: i64, y: i64, a: i64, b: i64, odds: i64) -> (i64, i64) {
+    if a == 0 || b == 0 || g.one(odds) { return (- a, - b) }
+    let lx = x - a
+    let ly = y - b
+    let open1 = isok(x, ly) && zap_pos(g.typ(x, ly)) && !g.door_shut(x, ly)
+    let open2 = isok(lx, y) && zap_pos(g.typ(lx, y)) && !g.door_shut(lx, y)
+    if open1 && !open2 { (a, - b) } else if open2 && !open1 { (- a, b) } else if open1 { if g.rn2(2) != 0 { (a, - b) } else { (- a, b) } } else { (- a, - b) }
+}
+/// A ray does its damage to a monster.
+fn Game.ray_strikes(mut g: Game, i: u64, kind: i64, nd: i64, mine: bool) fails { Stop } {
+    let e = kind % 10
+    let m = g.lvl.mons[i].num
+    let spell = mine && kind >= RAY_SPELL && kind < RAY_BREATH
+    let d: i64 = 0
+    let unhurt = false
+    match e {
+        0 => if g.lvl.mons[i].magic_resistant() { unhurt = true } else { d = g.d(nd, 6) },
+        1 => if g.lvl.mons[i].resist_type(k.FIRE_RES) { unhurt = true } else { d = g.d(nd, 6); if g.lvl.mons[i].resist_type(k.COLD_RES) { d += 7 }; g.burn_mon_gear(i); if g.rn2(3) == 0 { d += g.mon_loses_items(i, 0) } },
+        2 => if g.lvl.mons[i].resist_type(k.COLD_RES) { unhurt = true } else { d = g.d(nd, 6); if g.lvl.mons[i].resist_type(k.FIRE_RES) { d += g.d(nd, 3) }; if g.rn2(3) == 0 { d += g.mon_loses_items(i, 1) } },
+        3 => { g.sleep_mon(i, g.d(nd, 25), k.WAND_CLASS); if mine { g.wakeup_only(i) }; return }
+        4 => {
+            if kind < RAY_BREATH {
+                if m == k.PM_DEATH { g.lvl.mons[i].hpmax += g.lvl.mons[i].hpmax / 2; g.lvl.mons[i].hp = g.lvl.mons[i].hpmax; if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} absorbs the deadly ray! It seems even stronger than before.") }; return }
+                if nonliving(m) || demon(m) || g.lvl.mons[i].magic_resistant() || is_vampire(g.lvl.mons[i].cham) { unhurt = true } else { d = g.lvl.mons[i].hp }
+            } else {
+                if g.lvl.mons[i].resist_type(k.DISINT_RES) { unhurt = true }
+                else if is_rider(m) { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} disintegrates. ${cap(his(g.lvl.mons[i]))} body reintegrates before your eyes!") }; g.lvl.mons[i].hp = g.lvl.mons[i].hpmax; return }
+                else {
+                    for w in [k.W_ARMS, k.W_ARM] { for j in 0..g.lvl.mons[i].inv.len() { if g.lvl.mons[i].inv[j].worn & w != 0 { let o = take_at(mut g.lvl.mons[i].inv, j); if g.sees_mon(i) { g.pline("${s_suffix(g.Mon_nam(i))} ${g.xname(o)} is disintegrated!") }; g.wakeup(i, mine); return } } }
+                    if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} is disintegrated!") }
+                    g.vaporize(i, mine)?
+                    return
+                }
+            }
+        }
+        5 => { if g.lvl.mons[i].resist_type(k.SHOCK_RES) { unhurt = true } else { d = g.d(nd, 6) }; if !g.lvl.mons[i].blind() && !f1(m, k.M1_NOEYES) && !(g.u.swallowed && g.u.stuck == g.lvl.mons[i].id) { g.lvl.mons[i].blinded = min(g.lvl.mons[i].blinded + g.rnd(50), 127) }; if g.rn2(3) == 0 { d += g.mon_loses_items(i, 2) } }
+        6 => if g.lvl.mons[i].resist_type(k.POISON_RES) { unhurt = true } else { d = g.d(nd, 6) },
+        _ => { if g.lvl.mons[i].resist_type(k.ACID_RES) { unhurt = true } else { d = g.d(nd, 6) }; if g.one(6) { g.corrode_mon_gear(i) } }
+    }
+    if unhurt && d == 0 { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} seems unaffected.") }; g.wakeup(i, mine); return }
+    if spell && d > 0 { d = g.spell_dam(d) }
+    if mine && g.is_role(k.PM_KNIGHT) && g.u.questart && d > 0 { d *= 2 }
+    if d > 0 && e != 4 && g.mon_resists(i, if spell { k.SPBOOK_CLASS } else { k.WAND_CLASS }) { d = (d + 1) / 2 }
+    g.lvl.mons[i].hp -= d
+    if g.lvl.mons[i].hp < 1 { if mine { g.killed(i, false)? } else { g.mon_killed(i, ray_text(kind))? } } else { g.wakeup(i, mine) }
+}
+/// Wakes a monster up without giving it a reason to be angry twice.
+fn Game.wakeup_only(mut g: Game, i: u64) { if g.lvl.mons[i].hp > 0 && g.lvl.mons[i].peaceful && g.lvl.mons[i].tame == 0 { g.make_angry(i, true) } }
+/// Destroys a monster and all it carried that can be destroyed.
+fn Game.vaporize(mut g: Game, i: u64, mine: bool) fails { Stop } {
+    let keep: Vec<Obj> = []
+    while g.lvl.mons[i].inv.len() > 0 { let o = take_at(mut g.lvl.mons[i].inv, 0); if o.art > 0 || o.is_unique() { keep.push(move o) } }
+    g.lvl.mons[i].inv = move keep
+    let (x, y) = (g.lvl.mons[i].x, g.lvl.mons[i].y)
+    let before = g.objs_at(x, y).len()
+    g.lvl.mons[i].hp = 0
+    if mine { g.killed(i, true)? } else { g.mon_killed(i, "")? }
+    if g.objs_at(x, y).len() > before { if g.find_floor(x, y, k.CORPSE) is .Some(j) { if g.lvl.objs[j].age == g.moves { let _ = g.lift(j) } } }
+}
+pub fn Game.sleep_mon(mut g: Game, i: u64, n: i64, cls: i64) {
+    if g.lvl.mons[i].resist_type(k.SLEEP_RES) || cls > 0 && g.mon_resists(i, cls) { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} seems unaffected.") }; return }
+    if g.lvl.mons[i].can_move() { g.lvl.mons[i].frozen = min(g.lvl.mons[i].frozen + n, 127); if g.u.stuck == g.lvl.mons[i].id && !g.u.swallowed && !(g.poly() && has_attack(g.form(), k.AT_HUGS)) { g.pline("${g.Mon_nam(i)} releases you."); g.u.stuck = 0 } }
+}
+/// Fire chars a monster's outermost armor.
+fn Game.burn_mon_gear(mut g: Game, i: u64) { g.wear_down_mon(i, 0) }
+fn Game.corrode_mon_gear(mut g: Game, i: u64) { g.wear_down_mon(i, 3) }
+pub fn Game.wear_down_mon(mut g: Game, i: u64, kind: i64) {
+    for w in [k.W_ARMC, k.W_ARM, k.W_ARMU, k.W_ARMS, k.W_ARMH, k.W_ARMG, k.W_ARMF] {
+        for j in 0..g.lvl.mons[i].inv.len() {
+            if g.lvl.mons[i].inv[j].worn & w == 0 { continue }
+            let ok = match kind { 0 => g.lvl.mons[i].inv[j].flammable(), 1 => g.lvl.mons[i].inv[j].rusts(), 2 => g.lvl.mons[i].inv[j].rottable(), _ => g.lvl.mons[i].inv[j].corrodes() }
+            if !ok || g.lvl.mons[i].inv[j].proof || g.lvl.mons[i].inv[j].greased { return }
+            if kind <= 1 { if g.lvl.mons[i].inv[j].ero < 3 { g.lvl.mons[i].inv[j].ero += 1 } } else if g.lvl.mons[i].inv[j].ero2 < 3 { g.lvl.mons[i].inv[j].ero2 += 1 }
+            if g.sees_mon(i) { g.say(.Dim, "${s_suffix(g.Mon_nam(i))} ${g.xname(g.lvl.mons[i].inv[j])} ${g.lvl.mons[i].inv[j].v(match kind { 0 => "smolder", 1 => "rust", 2 => "rot", _ => "corrode" })}!") }
+            return
+        }
+    }
+}
+/// Fire, cold or shock ruins part of what a monster carries. Returns the extra damage.
+pub fn Game.mon_loses_items(mut g: Game, i: u64, kind: i64) -> i64 {
+    let hurt: i64 = 0
+    let j: u64 = 0
+    while j < g.lvl.mons[i].inv.len() {
+        let o = g.lvl.mons[i].inv[j].clone()
+        let hit = o.art == 0 && (match kind { 0 => o.cls == k.POTION_CLASS && o.otyp != k.POT_OIL || o.cls == k.SCROLL_CLASS && o.otyp != k.SCR_FIRE || o.cls == k.SPBOOK_CLASS && o.otyp != k.SPE_FIREBALL && o.otyp != k.SPE_BOOK_OF_THE_DEAD, 1 => o.cls == k.POTION_CLASS && o.otyp != k.POT_OIL, _ => o.cls == k.WAND_CLASS && o.otyp != k.WAN_LIGHTNING })
+        if !hit { j += 1; continue }
+        let n: i64 = 0
+        for _ in 0..o.quan { if g.one(3) { n += 1 } }
+        if n == 0 { j += 1; continue }
+        if g.sees_mon(i) { g.pline("${s_suffix(g.Mon_nam(i))} ${g.xname(o)} ${if kind == 0 { if o.cls == k.POTION_CLASS { o.v("boil") } else { o.v("burn") } } else if kind == 1 { o.v("freeze") } else { o.v("explode") }}!") }
+        hurt += if kind == 0 { if o.cls == k.POTION_CLASS { g.d(n, 6) } else { n } } else if kind == 1 { g.d(n, 4) } else { g.d(n, 10) }
+        if n >= o.quan { let _ = take_at(mut g.lvl.mons[i].inv, j) } else { g.lvl.mons[i].inv[j].quan -= n; j += 1 }
+    }
+    hurt
+}
+/// A ray does its damage to the hero.
+fn Game.ray_hurts(mut g: Game, kind: i64, nd: i64, who: str) fails { Stop } {
+    let e = kind % 10
+    let d = g.d(nd, 6)
+    match e {
+        0 => if g.prop(k.ANTIMAGIC) { g.pline("The missiles bounce off!"); d = 0 } else { g.exercise(k.A_STR, false) },
+        1 => { let full = d; if g.resists(k.FIRE_RES) { g.pline("You don't feel hot!"); d = 0 }; g.burn_slime(); g.erode_armor(0); if g.rn2(3) == 0 { g.destroy_items(0, full)? } }
+        2 => { let full = d; if g.resists(k.COLD_RES) { g.pline("You don't feel cold."); d = 0 }; if g.rn2(3) == 0 { g.destroy_items(1, full)? } }
+        3 => { d = 0; if g.resists(k.SLEEP_RES) { g.pline("You don't feel sleepy.") } else { g.fall_asleep(g.d(nd, 25), true) } }
+        4 => {
+            d = 0
+            if kind >= RAY_BREATH {
+                if g.resists(k.DISINT_RES) { g.pline("You are not disintegrated."); return }
+                if g.worn_i(k.W_ARMS) is .Some(q) { g.bad("Your ${g.xname(g.inv[q])} is disintegrated!"); g.useup_all(q); g.after_change()?; return }
+                if g.worn_i(k.W_ARM) is .Some(_) {
+                    for w in [k.W_ARMC, k.W_ARM] { if g.worn_i(w) is .Some(q) { g.bad("Your ${g.xname(g.inv[q])} is disintegrated!"); g.useup_all(q) } }
+                    g.after_change()?
+                    return
+                }
+                for w in [k.W_ARMC, k.W_ARMU] { if g.worn_i(w) is .Some(q) { g.useup_all(q) } }
+            } else if nonliving(g.form()) || demon(g.form()) { g.pline("You seem unaffected."); return }
+            else if g.prop(k.ANTIMAGIC) { g.pline("You aren't affected."); return }
+            g.u.hp = 0
+            g.die(DIED, an(who))?
+        }
+        5 => { let full = d; if g.resists(k.SHOCK_RES) { g.pline("You aren't affected."); d = 0 } else { g.exercise(k.A_CON, false) }; if g.rn2(3) == 0 { g.destroy_items(2, full)? } }
+        6 => { d = 0; g.poisoned("blast", k.A_DEX, "poisoned blast", 15, false)? }
+        _ => {
+            if g.resists(k.ACID_RES) { g.pline("The acid doesn't hurt."); d = 0 } else { g.bad("The acid burns!"); g.exercise(k.A_STR, false) }
+            if g.one(6) { if g.worn_i(k.W_WEP) is .Some(q) { let _ = g.erode(q, 3, false) } }
+            if g.one(6) { g.erode_armor(3) }
+        }
+    }
+    if d > 0 { g.hit_magical(d, an(who))? }
+}
+/// Heat cures the hero of turning to slime.
+pub fn Game.burn_slime(mut g: Game) { if g.timeout(k.SLIMED) > 0 { g.good("The slime that covers you is burned away!"); g.make_slimed(0, "") } }
+
+// ---- terrain ----------------------------------------------------------------------------
+
+/// A ray or blast passes over a square. Returns the change to its range.
+fn Game.ray_on_floor(mut g: Game, x: i64, y: i64, kind: i64, mine: bool) -> i64 {
+    let e = kind % 10
+    let see = g.cansee(x, y)
+    let mod_: i64 = 0
+    let t = g.typ(x, y)
+    if e == 1 {
+        if g.trap_kind(x, y) == k.WEB { if see { g.pline("A web bursts into flames!") }; g.del_trap(x, y); if x == g.u.x && y == g.u.y { g.u.trap = 0 } }
+        if g.is_ice(x, y) { g.melt_ice(x, y) }
+        else if g.is_pool(x, y) {
+            if g.lvl.id.dnum != DN_PLANES { g.gas_cloud(x, y, g.rnd(5), 0, mine) }
+            if t == k.POOL { mod_ -= 3; g.set_typ(x, y, k.ROOM); g.set_flags(x, y, 0); g.maketrap(x, y, k.PIT); if g.trap_at(x, y) is .Some(q) { g.lvl.traps[q].seen = see }; if see { g.pline("The water evaporates.") } else { g.hear("hissing gas.") } }
+            else if see { g.pline("Some water evaporates.") } else { g.hear("hissing gas.") }
+        } else if t == k.FOUNTAIN { g.gas_cloud(x, y, g.rnd(3), 0, mine); if see { g.pline("Steam billows from the fountain.") }; mod_ -= 1; g.dry_up(x, y, mine) }
+        g.burn_floor(x, y, mine)
+    } else if e == 2 {
+        if t == k.WATER || t == k.LAVAWALL { if see { g.pline("The ${if t == k.WATER { "water" } else { "lava" }} freezes for a moment.") } else { g.hear("a soft crackling.") }; mod_ -= 1000 }
+        else if g.is_liquid(x, y) {
+            let lava = g.is_lava(x, y)
+            mod_ -= 3
+            if t == k.DRAWBRIDGE_UP { g.set_flags(x, y, g.flags(x, y) & ~k.DB_UNDER | (if lava { k.DB_FLOOR } else { k.DB_ICE })) } else { g.set_typ(x, y, if lava { k.ROOM } else { k.ICE }); g.set_flags(x, y, if t == k.POOL { 1 } else { 2 }); if lava { g.set_flags(x, y, 0) } }
+            if see { g.pline(if lava { "The lava cools and solidifies." } else if t == k.POOL { "The water freezes." } else { "The moat is bridged with ice!" }) } else if !lava { g.hear("a crackling sound.") }
+            if x == g.u.x && y == g.u.y { g.u.underwater = false; g.vision_stale = true; if g.u.trap > 0 && g.u.traptype == k.TT_LAVA { g.u.traptype = k.TT_INFLOOR; g.u.trap = g.rn1(50, 20); g.bad("You are firmly stuck in the cooling rock.") } }
+            if !lava { g.lvl.ice_melt.push(Trap { x, y, note: g.moves + g.rn1(200, 50) }) }
+        }
+    } else if e == 6 { if zap_pos(t) { g.gas_cloud(x, y, 1, 8, mine) } }
+    else if (e == 5 || e == 7) && t == k.IRONBARS && !(e == 5 && g.rn2(10) != 0) {
+        if g.lvl.tiles[tix(x, y)].nodig { if see { g.pline("The iron bars ${if e == 7 { "corrode" } else { "melt" }} somewhat but remain intact.") } }
+        else { mod_ -= 3; if see { g.pline("The iron bars ${if e == 7 { "corrode away" } else { "melt" }}.") }; g.set_typ(x, y, k.DOOR); g.set_flags(x, y, k.D_NODOOR); if g.lvl.maze { g.set_typ(x, y, k.ROOM) }; g.vision_stale = true; g.shop_damage(x, y, 300, mine) }
+    }
+    if g.typ(x, y) == k.SDOOR { g.reveal_door(x, y); if see { g.pline("The ray reveals a secret door.") } }
+    if g.door_shut(x, y) {
+        mod_ = - 1000
+        let (nd, msg, heard): (i64, str, str) = match e {
+            1 => (k.D_NODOOR, "The door is consumed in flames!", ""),
+            2 => (k.D_NODOOR, "The door freezes and shatters!", "a deep cracking sound."),
+            4 => if kind >= RAY_BREATH { (k.D_NODOOR, "The door disintegrates!", "crashing wood.") } else { (- 1, "The door absorbs the ray!", "") },
+            5 => (k.D_BROKEN, "The door splinters!", "crackling."),
+            _ => (- 1, "The door absorbs the ray!", ""),
+        }
+        if nd >= 0 { g.shop_damage(x, y, 400, mine); g.set_flags(x, y, nd); g.vision_stale = true }
+        if see { g.pline(msg) } else if heard.len() > 0 { g.hear(heard) } else if e == 1 { g.pline("You smell smoke.") } else { g.pline("You feel vibrations.") }
+    }
+    mod_
+}
+/// Turns a secret door into an ordinary one.
+pub fn Game.reveal_door(mut g: Game, x: i64, y: i64) { g.set_typ(x, y, k.DOOR); let f = g.flags(x, y) & ~k.D_TRAPPED; g.set_flags(x, y, if g.lvl.id.dnum == DN_DOOM && f == 0 { k.D_CLOSED } else { f }); g.vision_stale = true }
+/// Ice goes back to being water.
+pub fn Game.melt_ice(mut g: Game, x: i64, y: i64) {
+    let was = g.flags(x, y)
+    if g.typ(x, y) == k.DRAWBRIDGE_UP { g.set_flags(x, y, was & ~k.DB_UNDER | k.DB_MOAT) } else { g.set_typ(x, y, if was == 2 { k.MOAT } else { k.POOL }); g.set_flags(x, y, 0) }
+    let left: Vec<Trap> = []
+    for t in g.lvl.ice_melt { if t.x != x || t.y != y { left.push(t) } }
+    g.lvl.ice_melt = move left
+    g.del_trap(x, y)
+    g.del_engr(x, y)
+    if g.cansee(x, y) { g.pline("The ice crackles and melts.") }
+    g.vision_stale = true
+}
+/// Paper and scrolls on the floor go up in smoke.
+pub fn Game.burn_floor(mut g: Game, x: i64, y: i64, mine: bool) {
+    let n: i64 = 0
+    let ids: Vec<i64> = []
+    for j in g.objs_at(x, y) { ids.push(g.lvl.objs[j].id) }
+    for id in ids {
+        let Some(j) = g.floor_by_id(id) else { continue }
+        let o = g.lvl.objs[j].clone()
+        if !(o.cls == k.SCROLL_CLASS && o.otyp != k.SCR_FIRE || o.cls == k.SPBOOK_CLASS && o.otyp != k.SPE_FIREBALL && o.otyp != k.SPE_BOOK_OF_THE_DEAD || o.otyp == k.GLOB_OF_GREEN_SLIME) || o.art > 0 { continue }
+        let gone: i64 = 0
+        for _ in 0..min(o.quan, 1000) { if g.one(3) { gone += 1 } }
+        if gone == 0 { continue }
+        n += gone
+        if mine { g.floor_loss(o, gone, x, y) }
+        if gone >= o.quan { let _ = g.lift(j) } else { g.lvl.objs[j].quan -= gone }
+    }
+    if n > 0 && g.couldsee(x, y) { g.pline(if g.blind() { "You smell a whiff of smoke." } else { "You see a puff of smoke." }) }
+}
+/// A cloud of gas spreads from a square. No damage means harmless steam.
+pub fn Game.gas_cloud(mut g: Game, x: i64, y: i64, size: i64, damage: i64, mine: bool) {
+    let cells: Vec<Pos> = []
+    if isok(x, y) && zap_pos(g.typ(x, y)) && !g.door_shut(x, y) { cells.push(Pos { x, y }) }
+    let at: u64 = 0
+    while at < cells.len() && cells.len().to_i64() < size {
+        let c = cells[at]
+        at += 1
+        let first = g.rn2(4)
+        for q in 0..4i64 {
+            if cells.len().to_i64() >= size { break }
+            let r = ((first + q) % 4) * 2 + 1
+            let (a, b) = (c.x + dx(r % 8), c.y + dy(r % 8))
+            if dx(r % 8) != 0 && dy(r % 8) != 0 || !isok(a, b) || !zap_pos(g.typ(a, b)) || g.door_shut(a, b) { continue }
+            let seen = false
+            for z in cells { if z.x == a && z.y == b { seen = true } }
+            if !seen { cells.push(Pos { x: a, y: b }) }
+        }
+        for r in [0i64, 2, 4, 6] {
+            if cells.len().to_i64() >= size { break }
+            let (a, b) = (c.x + dx(r), c.y + dy(r))
+            if !isok(a, b) || !zap_pos(g.typ(a, b)) || g.door_shut(a, b) { continue }
+            let seen = false
+            for z in cells { if z.x == a && z.y == b { seen = true } }
+            if !seen { cells.push(Pos { x: a, y: b }) }
+        }
+    }
+    if cells.len() == 0 { return }
+    let ttl = g.rn1(3, 4)
+    for c in cells { if c.x == g.u.x && c.y == g.u.y && !g.u.swallowed { if damage > 0 { g.bad("A cloud of noxious gas billows around you.") } else { g.pline("You are enveloped in a cloud of steam!") }; g.interrupt(); break } }
+    g.lvl.clouds.push(Cloud { cells: move cells, damage, ttl, byu: mine })
+    g.vision_stale = true
+}
+
+// ---- explosions -------------------------------------------------------------------------
+
+/// Everything within one square of a point is caught in a blast. `kind` is an element, or -1 for
+/// plain force. `why` completes "killed by".
+pub fn Game.explode(mut g: Game, x: i64, y: i64, kind: i64, dmg: i64, why_: str, mine: bool) fails { Stop } {
+    let e = kind
+    let what: str = match e { - 1 => "explosion", 0 => "magical blast", 1 => if why_.contains("oil") { "burning oil" } else if why_.contains("scroll") || why_.contains("tower") { "tower of flame" } else { "fireball" }, 2 => "ball of cold", 4 => "death field", 5 => "ball of lightning", 6 => "poison gas cloud", _ => "splash of acid" }
+    let seen = false
+    for a in x - 1..x + 2 { for b in y - 1..y + 2 { if isok(a, b) && g.cansee(a, b) { seen = true } } }
+    if seen { g.alert("Boom!") } else { g.hear("a blast.") }
+    if dmg <= 0 { return }
+    let hero = false
+    let resist: i64 = match e { 1 => k.FIRE_RES, 2 => k.COLD_RES, 4 => k.DISINT_RES, 5 => k.SHOCK_RES, 6 => k.POISON_RES, 7 => k.ACID_RES, _ => 0 }
+    for a in x - 1..x + 2 {
+        for b in y - 1..y + 2 {
+            if !isok(a, b) { continue }
+            if a == g.u.x && b == g.u.y { hero = true }
+            if e >= 0 && !g.u.swallowed { let _ = g.ray_on_floor(a, b, e, mine) }
+            let Some(i) = g.mon_at(a, b) else { continue }
+            if g.u.swallowed && g.u.stuck != g.lvl.mons[i].id && mine { continue }
+            if g.lvl.mons[i].ap != 0 { g.lvl.mons[i].ap = 0 }
+            if g.cansee(a, b) { g.pline("${g.Mon_nam(i)} is caught in the $what!") }
+            let d = dmg
+            let safe = match e { 0 => g.lvl.mons[i].magic_resistant(), 4 => nonliving(g.lvl.mons[i].num) || demon(g.lvl.mons[i].num) || g.lvl.mons[i].magic_resistant(), - 1 => false, _ => g.lvl.mons[i].resist_type(resist) }
+            let gear: i64 = match e { 1 => g.mon_loses_items(i, 0), 2 => g.mon_loses_items(i, 1), 5 => g.mon_loses_items(i, 2), _ => 0 }
+            if e == 1 { g.burn_mon_gear(i) }
+            if safe { d = 0 } else {
+                if g.mon_resists(i, k.WAND_CLASS) { if g.cansee(a, b) { g.pline("${g.Mon_nam(i)} resists the $what!") }; d = (d + 1) / 2 }
+                if g.u.stuck == g.lvl.mons[i].id && !g.u.swallowed && next2(x, y, g.u.x, g.u.y) { d *= 2 }
+                if e == 1 && g.lvl.mons[i].resist_type(k.COLD_RES) || e == 2 && g.lvl.mons[i].resist_type(k.FIRE_RES) { d *= 2 }
+            }
+            g.lvl.mons[i].hp -= d + gear
+            if g.lvl.mons[i].hp < 1 { if mine { g.killed(i, false)? } else { g.mon_killed(i, what)? } } else if mine { g.make_angry(i, true); g.lvl.mons[i].sleeping = false }
+        }
+    }
+    if !hero || g.u.invulnerable { return }
+    let d = dmg
+    if g.is_role(k.PM_CLERIC) || g.is_role(k.PM_MONK) || g.is_role(k.PM_WIZARD) { if why_.contains("wand") { d /= 5 } } else if g.is_role(k.PM_HEALER) || g.is_role(k.PM_KNIGHT) { if why_.contains("wand") { d /= 2 } }
+    g.bad("You are caught in the $what!")
+    let safe = match e { - 1 => false, 0 => g.prop(k.ANTIMAGIC), 4 => nonliving(g.form()) || demon(g.form()) || g.prop(k.ANTIMAGIC), _ => g.resists(resist) }
+    if e == 1 { g.burn_slime(); g.erode_armor(0); g.destroy_items(0, d)? } else if e == 2 { g.destroy_items(1, d)? } else if e == 5 { g.destroy_items(2, d)? }
+    if g.over is .Some(_) { return }
+    if safe { g.pline("You seem unaffected by it."); return }
+    if e >= 0 && g.prop(k.HALF_SPDAM) || e < 0 && g.prop(k.HALF_PHDAM) { d = (d + 1) / 2 }
+    g.exercise(k.A_STR, false)
+    g.losehp(d, why_)?
+}
+
+// ---- directed wands and spells ----------------------------------------------------------
+
+/// Uses a wand's or spell's effect in a direction. Returns whether what it is became plain.
+pub fn Game.zap(mut g: Game, otyp: i64, skilled: bool, ddx: i64, ddy: i64, dz: i64) -> bool fails { Stop } {
+    g.exercise(k.A_WIS, true)
+    let dir = g.info[otyp.to_u64()].dir
+    if dir == k.NODIR || ot(otyp).dir == k.NODIR { return g.zap_around(otyp)? }
+    if ddx == 0 && ddy == 0 && dz == 0 { return g.zap_self(otyp, skilled, true)? }
+    if ot(otyp).dir == k.IMMEDIATE {
+        if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { return g.zap_mon(i, otyp, skilled)? }; return false }
+        if dz != 0 { return g.zap_vertical(otyp, skilled, dz)? }
+        return g.zap_line(otyp, skilled, ddx, ddy, g.rn1(8, 6))?
+    }
+    if otyp == k.WAN_DIGGING || otyp == k.SPE_DIG { g.zap_dig(ddx, ddy, dz)?; return true }
+    let spell = ot(otyp).cls == k.SPBOOK_CLASS
+    let e = if spell { otyp - k.SPE_MAGIC_MISSILE } else { otyp - k.WAN_MAGIC_MISSILE }
+    let nd = if spell { g.u.level / 2 + 1 } else if otyp == k.WAN_MAGIC_MISSILE { 2 } else { 6 }
+    // Straight up or down, it comes back at the hero.
+    g.buzz(if spell { e + RAY_SPELL } else { e }, nd, g.u.x, g.u.y, ddx, ddy, 0)?
+    true
+}
+fn Game.del_engr_burnt(mut g: Game, x: i64, y: i64) { if g.engr_at(x, y) is .Some(q) { if g.lvl.engr[q].kind == E_DUST || g.lvl.engr[q].kind == E_BLOOD || g.lvl.engr[q].kind == E_MARK { g.del_engr(x, y); g.pline("The engraving on the floor vanishes!") } } }
+/// Wands that need no direction.
+fn Game.zap_around(mut g: Game, otyp: i64) -> bool fails { Stop } {
+    match otyp {
+        k.WAN_LIGHT | k.SPE_LIGHT => { g.light_room(true, false); if g.poly() && g.form() == k.PM_GREMLIN { g.bad("Ow, that light hurts!"); g.losehp(g.rnd(5), "a flash of light")? }; !g.blind() }
+        k.WAN_SECRET_DOOR_DETECTION | k.SPE_DETECT_UNSEEN => { g.find_hidden(); true }
+        k.WAN_CREATE_MONSTER => { let n = if g.rn2(23) != 0 { 1 } else { g.rn1(7, 2) }; let any = false; for _ in 0..n { let id = g.makemon(- 1, g.u.x, g.u.y, MM_ADJ); if id > 0 && g.see_id(id) { any = true } }; any }
+        k.WAN_WISHING => { if g.luck() + g.rn2(5) < 0 { g.pline("Unfortunately, nothing happens."); false } else { g.learn(k.WAN_WISHING); g.make_wish()?; true } }
+        k.WAN_ENLIGHTENMENT => { g.good("You feel self-knowledgeable..."); g.enlighten()?; g.exercise(k.A_WIS, true); true }
+        _ => false,
+    }
+}
+/// Follows an immediate effect along a line, over monsters, doors and objects.
+fn Game.zap_line(mut g: Game, otyp: i64, skilled: bool, ddx: i64, ddy: i64, range0: i64) -> bool fails { Stop } {
+    let learned = false
+    let range = range0
+    let (x, y) = (g.u.x, g.u.y)
+    while range > 0 {
+        range -= 1
+        let (a, b) = (x + ddx, y + ddy)
+        if !isok(a, b) { break }
+        x = a
+        y = b
+        let t = g.typ(x, y)
+        if (t == k.DRAWBRIDGE_DOWN || t == k.DBWALL || t == k.DRAWBRIDGE_UP || t == k.DOOR) && g.bridge_near(x, y) is .Some(p) {
+            match otyp {
+                k.WAN_OPENING | k.SPE_KNOCK => if g.typ(p.x, p.y) == k.DRAWBRIDGE_UP && t == k.DBWALL { if g.cansee(x, y) { learned = true }; g.open_bridge(p.x, p.y)? },
+                k.WAN_LOCKING | k.SPE_WIZARD_LOCK => if g.typ(p.x, p.y) == k.DRAWBRIDGE_DOWN && (g.cansee(x, y) || g.cansee(p.x, p.y)) { learned = true; g.close_bridge(p.x, p.y)? },
+                k.WAN_STRIKING | k.SPE_FORCE_BOLT => if t != k.DRAWBRIDGE_UP { g.destroy_bridge(p.x, p.y)?; learned = true },
+                _ => (),
+            }
+        }
+        if g.mon_at(x, y) is .Some(i) { if g.zap_mon(i, otyp, skilled)? { learned = true }; range -= 3 }
+        if g.zap_objs(x, y, otyp)? { learned = true; range -= 1 }
+        if g.typ(x, y) == k.IRONBARS && (otyp == k.WAN_STRIKING || otyp == k.SPE_FORCE_BOLT) && !g.lvl.tiles[tix(x, y)].nodig && g.one(20) { g.pline("The bars vibrate."); }
+        if g.typ(x, y) == k.DOOR || g.typ(x, y) == k.SDOOR {
+            match otyp {
+                k.WAN_OPENING | k.WAN_LOCKING | k.WAN_STRIKING | k.SPE_KNOCK | k.SPE_WIZARD_LOCK | k.SPE_FORCE_BOLT => if g.door_zap(otyp, x, y)? { learned = true; if g.flags(x, y) == k.D_BROKEN { g.shop_damage(x, y, 400, true); g.settle_damage("destroy")? }; break },
+                _ => (),
+            }
+        }
+        if !zap_pos(g.typ(x, y)) || g.door_shut(x, y) { break }
+    }
+    learned
+}
+/// Opening, locking or striking a door. True if something visible happened.
+pub fn Game.door_zap(mut g: Game, otyp: i64, x: i64, y: i64) -> bool fails { Stop } {
+    let see = g.cansee(x, y)
+    if g.typ(x, y) == k.SDOOR {
+        if otyp == k.WAN_LOCKING || otyp == k.SPE_WIZARD_LOCK { return false }
+        g.reveal_door(x, y)
+        if see { g.pline("A door appears in the wall!") }
+        if otyp == k.WAN_OPENING || otyp == k.SPE_KNOCK { return see }
+    }
+    let f = g.flags(x, y)
+    match otyp {
+        k.WAN_LOCKING | k.SPE_WIZARD_LOCK => {
+            if g.lvl.id.dnum == DN_DOOM && g.is_level("rogue") { return false }
+            if g.mon_at(x, y) is .Some(_) || g.u.x == x && g.u.y == y || g.top_obj(x, y) is .Some(_) { if see { g.pline("Something's in the way.") }; return false }
+            if has(f, k.D_LOCKED) { return false }
+            let msg: str = if has(f, k.D_CLOSED) { "The door locks!" } else if has(f, k.D_ISOPEN) { "The door swings shut, and locks!" } else if has(f, k.D_BROKEN) { "The broken door reassembles and locks!" } else { "A cloud of dust springs up and assembles itself into a door!" }
+            g.set_flags(x, y, k.D_LOCKED | f & k.D_TRAPPED)
+            g.vision_stale = true
+            if see { g.pline(msg) }
+            see
+        }
+        k.WAN_OPENING | k.SPE_KNOCK => { if !has(f, k.D_LOCKED) { return false }; g.set_flags(x, y, k.D_CLOSED | f & k.D_TRAPPED); if see { g.pline("The door unlocks!") }; see }
+        _ => {
+            if f & (k.D_LOCKED | k.D_CLOSED) == 0 { return false }
+            if has(f, k.D_TRAPPED) { g.set_flags(x, y, k.D_NODOOR); g.vision_stale = true; if see { g.pline("KABOOM!! The door explodes!") } else { g.hear("a distant explosion.") }; g.wake_near(x, y, 100, true); return true }
+            g.set_flags(x, y, k.D_BROKEN)
+            g.vision_stale = true
+            if see { g.pline("The door crashes open!") } else { g.hear("a crashing sound.") }
+            true
+        }
+    }
+}
+/// A directed effect reaches a monster. True if it gives away what caused it.
+pub fn Game.zap_mon(mut g: Game, i: u64, otyp: i64, skilled: bool) -> bool fails { Stop } {
+    let cls = ot(otyp).cls
+    let see = g.sees_mon(i)
+    let n = g.Mon_nam(i)
+    let twice = g.is_role(k.PM_KNIGHT) && g.u.questart
+    if g.lvl.mons[i].ap != 0 && g.lvl.mons[i].ap != 3 && otyp != k.WAN_PROBING { g.lvl.mons[i].ap = 0 }
+    let learned = false
+    let wake = true
+    match otyp {
+        k.WAN_STRIKING | k.SPE_FORCE_BOLT => {
+            learned = see
+            if g.lvl.mons[i].magic_resistant() { g.pline("Boing!") }
+            else if g.u.swallowed || g.rnd(20) < 10 + g.lvl.mons[i].ac() {
+                let d = g.d(2, 12)
+                if twice { d *= 2 }
+                if otyp == k.SPE_FORCE_BOLT { d = g.spell_dam(d) }
+                if see { g.pline("The ${if cls == k.WAND_CLASS { "wand" } else { "spell" }} hits ${g.mon_nam(i)}${if d > 10 { "!" } else { "." }}") }
+                if g.mon_resists(i, cls) { d = (d + 1) / 2; if see { g.pline("$n resists!") } }
+                g.lvl.mons[i].hp -= d
+                if g.lvl.mons[i].hp < 1 { g.killed(i, false)?; return learned }
+            } else { learned = false; if see { g.pline("The ${if cls == k.WAND_CLASS { "wand" } else { "spell" }} misses ${g.mon_nam(i)}.") } }
+        }
+        k.WAN_SLOW_MONSTER | k.SPE_SLOW_MONSTER => if !g.mon_resists(i, cls) {
+            if g.lvl.mons[i].speed != 1 { g.lvl.mons[i].speed = if g.lvl.mons[i].speed == 2 { 0 } else { 1 }; if see { g.pline("$n seems to be moving slower."); learned = true } }
+            if g.u.swallowed && g.u.stuck == g.lvl.mons[i].id && is_whirly(g.lvl.mons[i].num) { g.pline("You disrupt ${g.mon_nam(i)}! A huge hole opens up..."); g.expel(i) }
+        },
+        k.WAN_SPEED_MONSTER => { if !g.mon_resists(i, cls) && g.lvl.mons[i].speed != 2 { g.lvl.mons[i].speed = if g.lvl.mons[i].speed == 1 { 0 } else { 2 }; if see { g.pline("$n is suddenly moving faster."); learned = true } }; g.lvl.mons[i].sleeping = false; wake = false }
+        k.WAN_UNDEAD_TURNING | k.SPE_TURN_UNDEAD => {
+            wake = false
+            if undead(g.lvl.mons[i].num) || is_vampire(g.lvl.mons[i].cham) {
+                wake = true
+                let d = g.rnd(8)
+                if twice { d *= 2 }
+                if otyp == k.SPE_TURN_UNDEAD { d = g.spell_dam(d) }
+                if g.mon_resists(i, cls) { d = (d + 1) / 2 } else { g.monflee(i, 0, false, true) }
+                g.lvl.mons[i].hp -= d
+                if g.lvl.mons[i].hp < 1 { g.killed(i, false)?; return see }
+            }
+        }
+        k.WAN_POLYMORPH | k.SPE_POLYMORPH | k.POT_POLYMORPH => {
+            if !g.lvl.mons[i].magic_resistant() && !g.mon_resists(i, cls) {
+                if g.lvl.mons[i].cham < 0 && g.one(25) { if see { g.pline("$n shudders!"); learned = true }; g.vaporize(i, true)?; return learned }
+                if g.new_form(i, - 1, true) && see { learned = true }
+            }
+        }
+        k.WAN_CANCELLATION | k.SPE_CANCELLATION => { g.cancel_mon(i); }
+        k.WAN_TELEPORTATION | k.SPE_TELEPORT_AWAY => {
+            if g.u.swallowed && g.u.stuck == g.lvl.mons[i].id { g.expel(i) }
+            if g.lvl.noteleport { if see { g.pline("A mysterious force prevents ${g.mon_nam(i)} from teleporting!") } }
+            else { let _ = g.rloc(i); learned = !g.sees_mon(i) && see }
+        }
+        k.WAN_MAKE_INVISIBLE => { g.lvl.mons[i].invis = true; g.lvl.mons[i].perminvis = true; if see { if g.sees_mon(i) { g.pline("$n turns transparent!"); learned = true } else { g.pline("$n vanishes!") } } }
+        k.WAN_LOCKING | k.SPE_WIZARD_LOCK => { wake = false; let kd = g.trap_kind(g.lvl.mons[i].x, g.lvl.mons[i].y); if (kd == k.BEAR_TRAP || kd == k.WEB) && !g.lvl.mons[i].trapped && !g.lvl.mons[i].flies() { g.lvl.mons[i].trapped = true; if see { g.pline("$n is caught in ${if kd == k.WEB { "a web" } else { "a bear trap" }}!"); learned = true } } }
+        k.WAN_PROBING => { wake = false; g.probe_mon(i)?; learned = true }
+        k.WAN_OPENING | k.SPE_KNOCK => {
+            wake = false
+            if g.u.stuck == g.lvl.mons[i].id { if g.u.swallowed { g.pline("$n ${if mt(g.lvl.mons[i].num).sym == k.S_TRAPPER { "regurgitates you" } else { "opens up" }}!"); g.expel(i) } else { g.good("You are released from ${s_suffix(g.mon_nam(i))} grip.") }; g.u.stuck = 0; learned = true }
+            else if g.lvl.mons[i].trapped { g.lvl.mons[i].trapped = false; if see { g.pline("$n is freed!"); learned = true } }
+            else if otyp == k.SPE_KNOCK && mt(g.lvl.mons[i].num).siz < k.MZ_HUMAN { if see { g.pline("$n is knocked back!") }; g.hurtle_mon(i, sgn(g.lvl.mons[i].x - g.u.x), sgn(g.lvl.mons[i].y - g.u.y), g.rnd(2))?; wake = g.lvl.mons[i].hp > 0 }
+        }
+        k.SPE_HEALING | k.SPE_EXTRA_HEALING => {
+            let h = g.d(6, if otyp == k.SPE_EXTRA_HEALING { 8 } else { 4 })
+            if g.lvl.mons[i].num == k.PM_PESTILENCE { g.lvl.mons[i].hp -= h / 4 }
+            else {
+                wake = false
+                let need = g.lvl.mons[i].hpmax - g.lvl.mons[i].hp
+                g.lvl.mons[i].hp = min(g.lvl.mons[i].hp + h, g.lvl.mons[i].hpmax)
+                if skilled || otyp == k.SPE_EXTRA_HEALING { g.lvl.mons[i].blinded = 0; g.lvl.mons[i].nosee = false }
+                if see { g.pline("$n looks${if otyp == k.SPE_EXTRA_HEALING { " much" } else { "" }} better.") }
+                if g.lvl.mons[i].tame > 0 && g.is_role(k.PM_HEALER) && need > 0 { g.more_exp(min(need, h), 0) }
+                if g.lvl.mons[i].tame > 0 || g.lvl.mons[i].peaceful { g.adjalign(if g.is_role(k.PM_HEALER) { 1 } else { sgn(g.u.align) }) }
+            }
+        }
+        k.SPE_STONE_TO_FLESH => { if g.lvl.mons[i].num == k.PM_STONE_GOLEM { let _ = g.new_form(i, k.PM_FLESH_GOLEM, false); if see { g.pline("$n turns to flesh!") } } else { wake = false } }
+        k.SPE_DRAIN_LIFE => {
+            if g.lvl.mons[i].resist_type(k.DRAIN_RES) { () }
+            else {
+                let d = g.spell_dam(if g.lvl.mons[i].lev < 1 { g.rnd(4) } else { g.rnd(8) })
+                if twice { d *= 2 }
+                if !g.mon_resists(i, cls) {
+                    g.lvl.mons[i].hp -= d
+                    g.lvl.mons[i].hpmax -= d
+                    if g.lvl.mons[i].hp < 1 || g.lvl.mons[i].hpmax <= 0 || g.lvl.mons[i].lev < 1 { g.killed(i, false)?; return false }
+                    g.lvl.mons[i].lev -= 1
+                    if see { g.pline("$n suddenly seems weaker!") }
+                }
+            }
+        }
+        k.WAN_NOTHING => wake = false,
+        _ => wake = false,
+    }
+    if wake && i < g.lvl.mons.len() && g.lvl.mons[i].hp > 0 { g.wakeup(i, true) }
+    learned
+}
+/// Strips a monster and its belongings of magic.
+pub fn Game.cancel_mon(mut g: Game, i: u64) {
+    if g.mon_resists(i, k.WAND_CLASS) { if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} resists!") }; return }
+    g.lvl.mons[i].cancelled = true
+    g.lvl.mons[i].perminvis = false
+    if g.lvl.mons[i].invis && !g.lvl.mons[i].wears_type(k.CLOAK_OF_INVISIBILITY) { g.lvl.mons[i].invis = false; if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} appears!") } }
+    if g.lvl.mons[i].cham >= 0 && g.lvl.mons[i].cham != g.lvl.mons[i].num { let _ = g.new_form(i, g.lvl.mons[i].cham, true) }
+    if is_were(g.lvl.mons[i].num) && !humanoid(g.lvl.mons[i].num) { g.flip_were(i) }
+    if g.lvl.mons[i].num == k.PM_CLAY_GOLEM { if g.sees_mon(i) { g.pline("Some writing vanishes from ${s_suffix(g.mon_nam(i))} head!") }; let _ = g.mon_dead(i) }
+    for j in 0..g.lvl.mons[i].inv.len() { let o = std.mem.replace(mut g.lvl.mons[i].inv[j], Obj {}); g.cancel_obj(mut o); g.lvl.mons[i].inv[j] = move o }
+}
+/// Makes one thing ordinary.
+pub fn Game.cancel_obj(mut g: Game, mut o: Obj) {
+    let t = o.otyp
+    let magic = o.t().magic
+    if magic || o.spe != 0 && (o.cls == k.ARMOR_CLASS || o.cls == k.WEAPON_CLASS || o.is_weptool()) || t == k.POT_ACID || t == k.POT_SICKNESS || t == k.POT_WATER && (o.blessed || o.cursed) {
+        if t != k.WAN_CANCELLATION && t != k.MAGIC_LAMP && t != k.CANDELABRUM_OF_INVOCATION { o.spe = if o.cls == k.WAND_CLASS || t == k.CRYSTAL_BALL { - 1 } else { 0 } }
+        match o.cls {
+            k.SCROLL_CLASS => { if t != k.SCR_MAIL { o.otyp = k.SCR_BLANK_PAPER; o.spe = 0 } }
+            k.SPBOOK_CLASS => if t != k.SPE_CANCELLATION && t != k.SPE_BOOK_OF_THE_DEAD { o.otyp = k.SPE_BLANK_PAPER },
+            k.POTION_CLASS => if t == k.POT_SICKNESS || t == k.POT_SEE_INVISIBLE { o.otyp = k.POT_FRUIT_JUICE } else { o.otyp = k.POT_WATER; o.ero = 0 },
+            _ => (),
+        }
+    }
+    if o.otyp == k.CORPSE && o.tkind == T_REVIVE && !is_rider(o.mnum) { o.tkind = T_ROT }
+    o.blessed = false
+    o.cursed = false
+    o.known = false
+}
+/// Directed magic at things on one square. True if it gives itself away.
+fn Game.zap_objs(mut g: Game, x: i64, y: i64, otyp: i64) -> bool fails { Stop } {
+    let learned = false
+    let ids: Vec<i64> = []
+    for j in g.objs_at(x, y) { ids.push(g.lvl.objs[j].id) }
+    let shown = 0i64
+    for id in ids {
+        let Some(j) = g.floor_by_id(id) else { continue }
+        let see = g.cansee(x, y)
+        match otyp {
+            k.WAN_POLYMORPH | k.SPE_POLYMORPH => { if g.poly_floor(j) && see { learned = true } }
+            k.WAN_PROBING => { g.lvl.objs[j].dknown = true; if g.lvl.objs[j].is_container() || g.lvl.objs[j].otyp == k.STATUE { g.lvl.objs[j].cknown = true; g.lvl.objs[j].lknown = true; if shown == 0 { shown = 1; g.show_contents(g.lvl.objs[j].clone())? }; learned = true } else if g.lvl.objs[j].otyp == k.TIN { g.lvl.objs[j].known = true; g.lvl.objs[j].cknown = true; learned = true } else if g.lvl.objs[j].otyp == k.EGG { g.lvl.objs[j].known = true } }
+            k.WAN_STRIKING | k.SPE_FORCE_BOLT => {
+                let t = g.lvl.objs[j].otyp
+                if t == k.BOULDER { if see { g.pline("The boulder falls apart."); learned = true } else { g.hear("a crumbling sound.") }; g.fracture(j); if g.lvl.sokoban { g.change_luck(- 1) } }
+                else if t == k.STATUE { if see { g.pline("The statue shatters."); learned = true } else { g.hear("a crumbling sound.") }; g.break_statue(j) }
+                else if (g.lvl.objs[j].cls == k.POTION_CLASS || t == k.EGG || t == k.CREAM_PIE || t == k.MIRROR || t == k.MELON) && g.lvl.objs[j].art == 0 { let o = g.lift(j); o.thrown = true; if g.cansee(x, y) { learned = true }; g.land(move o, x, y)? }
+            }
+            k.WAN_CANCELLATION | k.SPE_CANCELLATION => { let o = std.mem.replace(mut g.lvl.objs[j], Obj {}); g.cancel_obj(mut o); g.lvl.objs[j] = move o }
+            k.SPE_DRAIN_LIFE => { if g.lvl.objs[j].spe > 0 && (g.lvl.objs[j].cls == k.WEAPON_CLASS || g.lvl.objs[j].cls == k.ARMOR_CLASS || g.lvl.objs[j].is_weptool() || g.lvl.objs[j].cls == k.WAND_CLASS) && g.lvl.objs[j].art == 0 { g.lvl.objs[j].spe -= 1 } }
+            k.WAN_TELEPORTATION | k.SPE_TELEPORT_AWAY => { if g.lvl.noteleport { continue }; if g.random_spot() is .Some(p) { let o = g.lift(j); if g.lvl.sokoban && o.otyp == k.BOULDER { g.change_luck(- 1) }; g.drop_at(move o, p.x, p.y) } }
+            k.WAN_UNDEAD_TURNING | k.SPE_TURN_UNDEAD => {
+                if g.lvl.objs[j].otyp == k.EGG && g.lvl.objs[j].mnum >= 0 && g.lvl.objs[j].tkind == 0 { g.lvl.objs[j].tkind = T_HATCH; g.lvl.objs[j].tat = g.moves + g.rn1(150, 50) }
+                else if g.lvl.objs[j].otyp == k.CORPSE { let m = g.lvl.objs[j].mnum; if g.revive_floor(j) > 0 { if see { g.pline("${cap(the(mname(m)))} is resurrected!"); learned = true } } }
+            }
+            k.WAN_OPENING | k.SPE_KNOCK | k.WAN_LOCKING | k.SPE_WIZARD_LOCK => if g.lvl.objs[j].is_box() {
+                let lock = otyp == k.WAN_LOCKING || otyp == k.SPE_WIZARD_LOCK
+                if g.lvl.objs[j].locked != lock { g.lvl.objs[j].locked = lock; if lock { g.lvl.objs[j].broken = false }; g.lvl.objs[j].lknown = see; if see { g.pline(if lock { "Klunk! ${cap(g.tname(g.lvl.objs[j]))} locks." } else { "Klick! ${cap(g.tname(g.lvl.objs[j]))} unlocks." }); learned = true } else { g.hear(if lock { "a klunk." } else { "a klick." }) } }
+            },
+            k.SPE_STONE_TO_FLESH => { if g.stone_flesh(j) { learned = true } }
+            _ => (),
+        }
+    }
+    learned
+}
+/// Stone things become food, and statues come to life.
+fn Game.stone_flesh(mut g: Game, j: u64) -> bool {
+    let o = g.lvl.objs[j].clone()
+    let mat = o.t().mat
+    if mat != k.MINERAL && mat != k.GEMSTONE || o.art > 0 { return false }
+    let see = g.cansee(o.x, o.y)
+    if o.otyp == k.BOULDER { let q = g.lift(j); let m = g.mksobj(k.ENORMOUS_MEATBALL, false, false); g.place(move m, q.x, q.y); g.vision_stale = true; if see { g.pline("The boulder turns to flesh!") }; return true }
+    if o.otyp == k.STATUE {
+        if g.lvl.objs[j].mnum >= 0 && is_golem(g.lvl.objs[j].mnum) { g.pline("The statue looks fleshier for a moment."); return true }
+        let q = g.lift(j)
+        let id = g.makemon(q.mnum, q.x, q.y, MM_NOINV | MM_NOGRP)
+        if id > 0 { if g.mon_i(id) is .Some(i) { for c in q.contents { let x = c.clone(); mon_take(mut g.lvl.mons[i], move x) }; if see { g.pline("${cap(g.mon_nam_known(i))} comes to life!") } }; return true }
+        let c = g.mkcorpse(k.CORPSE, q.mnum, q.x, q.y)
+        let _ = c
+        return true
+    }
+    if o.cls == k.RING_CLASS { let n = g.lvl.objs[j].quan; g.lvl.objs[j] = Obj { id: o.id, otyp: k.MEAT_RING, cls: k.FOOD_CLASS, quan: n, x: o.x, y: o.y, age: g.moves }; return true }
+    if o.cls == k.GEM_CLASS || o.cls == k.ROCK_CLASS { let n = o.quan; g.lvl.objs[j] = Obj { id: o.id, otyp: k.MEATBALL, cls: k.FOOD_CLASS, quan: n, x: o.x, y: o.y, age: g.moves }; if see { g.pline("You smell the odor of meat.") }; return true }
+    false
+}
+/// Puts out everything someone carries, for the hero to read.
+fn Game.probe_mon(mut g: Game, i: u64) fails { Stop } {
+    let m = g.lvl.mons[i].clone()
+    let head = g.Mon_nam(i)
+    let s: str = ""
+    s.push("Level ${m.lev}  HP ${m.hp}/${m.hpmax}  AC ${m.ac()}")
+    if m.tame > 0 { s.push(", tame") } else if m.peaceful { s.push(", peaceful") }
+    if m.cancelled { s.push(", cancelled") }
+    if m.conf { s.push(", confused") }
+    if m.blind() { s.push(", blind") }
+    if m.stun { s.push(", stunned") }
+    if m.sleeping { s.push(", asleep") }
+    if m.frozen > 0 { s.push(", can't move") }
+    if m.flee { s.push(", scared") }
+    if m.trapped { s.push(", trapped") }
+    if m.speed == 2 { s.push(", fast") } else if m.speed == 1 { s.push(", slow") }
+    if m.invis { s.push(", invisible") }
+    s.push("\n\n")
+    if m.inv.len() == 0 { s.push("Not carrying anything.") } else { s.push("Carrying:\n"); for o in m.inv { let q = o.clone(); q.dknown = true; s.push("  ${g.doname(q)}\n") } }
+    g.page(head, s)?
+}
+fn Game.show_contents(mut g: Game, o: Obj) fails { Stop } {
+    if o.contents.len() == 0 { g.pline("${cap(g.tname(o))} is empty."); return }
+    let s: str = ""
+    for c in o.contents { let q = c.clone(); q.dknown = true; s.push("  ${g.doname(q)}\n") }
+    g.page("Contents of ${g.tname(o)}", s)?
+}
+/// A boulder breaks into rocks.
+pub fn Game.fracture(mut g: Game, j: u64) {
+    let o = g.lift(j)
+    let r = g.mksobj(k.ROCK, false, false)
+    r.quan = g.rn1(60, 7)
+    g.vision_stale = true
+    g.place(move r, o.x, o.y)
+}
+/// A statue breaks, spilling what it held.
+pub fn Game.break_statue(mut g: Game, j: u64) {
+    let o = g.lift(j)
+    if g.trap_kind(o.x, o.y) == k.STATUE_TRAP { g.del_trap(o.x, o.y) }
+    while o.contents.len() > 0 { let c = take_at(mut o.contents, 0); g.drop_at(move c, o.x, o.y) }
+    if g.is_role(k.PM_ARCHEOLOGIST) && o.use_n & 2 != 0 { g.bad("You feel guilty about damaging such a historic statue."); g.adjalign(- 1) }
+    let r = g.mksobj(k.ROCK, false, false)
+    r.quan = g.rn1(60, 7)
+    g.place(move r, o.x, o.y)
+}
+/// Up or down.
+fn Game.zap_vertical(mut g: Game, otyp: i64, skilled: bool, dz: i64) -> bool fails { Stop } {
+    let _ = skilled
+    let learned = false
+    let (x, y) = (g.u.x, g.u.y)
+    match otyp {
+        k.WAN_PROBING => {
+            if dz < 0 { g.pline("You probe towards the ceiling."); return true }
+            let _ = g.zap_objs(x, y, otyp)?
+            g.pline("You probe beneath the floor.")
+            let n: i64 = 0
+            for o in g.lvl.buried { if o.x == x && o.y == y { g.pline("You find ${g.doname(o)} buried here."); n += 1 } }
+            if n == 0 { g.pline("Your probe reveals nothing.") }
+            return true
+        }
+        k.WAN_OPENING | k.SPE_KNOCK => {
+            if g.bridge_near(x, y) is .Some(p) { if g.typ(p.x, p.y) == k.DRAWBRIDGE_UP { g.open_bridge(p.x, p.y)?; learned = true } }
+            if dz > 0 && g.u.trap > 0 { g.u.trap = 0; g.good("You are released from the trap."); learned = true }
+            else if dz > 0 && g.trap_kind(x, y) == k.TRAPDOOR { g.pline("The trapdoor opens beneath you."); if g.trap_at(x, y) is .Some(q) { g.lvl.traps[q].seen = true }; learned = true; g.fall_through(true)? }
+        }
+        k.WAN_STRIKING | k.SPE_FORCE_BOLT | k.WAN_LOCKING | k.SPE_WIZARD_LOCK => {
+            let strike = otyp == k.WAN_STRIKING || otyp == k.SPE_FORCE_BOLT
+            if dz > 0 && g.typ(x, y) == k.DRAWBRIDGE_DOWN { if strike { g.destroy_bridge(x, y)? } else { g.close_bridge(x, y)? }; learned = true }
+            else if strike && dz < 0 && g.rn2(3) != 0 && !g.at_air() && !g.at_water() { g.rock_falls("A rock is dislodged from the ceiling and falls on your ${g.part("head")}.")? }
+            else if dz > 0 && g.trap_at(x, y) is .Some(q) {
+                let kd = g.lvl.traps[q].kind
+                if strike && kd == k.TRAPDOOR { g.pline("The trapdoor beneath you shatters."); g.lvl.traps[q].kind = k.HOLE; g.lvl.traps[q].seen = true; learned = true; g.fall_through(true)? }
+                else if !strike && kd == k.HOLE { g.lvl.traps[q].kind = k.TRAPDOOR; g.lvl.traps[q].seen = true; g.pline("A trapdoor appears beneath you."); learned = true }
+                else if !strike && (kd == k.BEAR_TRAP || kd == k.WEB) && g.u.trap == 0 { g.enter_trap(false)? }
+            }
+        }
+        k.SPE_STONE_TO_FLESH => if dz < 0 { g.pline("Blood drips on your ${g.part("face")}.") } else if g.top_obj(x, y) is .None { g.pline("Blood pools at your ${plural(g.part("foot"))}.") },
+        _ => (),
+    }
+    if dz > 0 {
+        if g.zap_objs(g.u.x, g.u.y, otyp)? { learned = true }
+        if g.engr_at(g.u.x, g.u.y) is .Some(q) {
+            match otyp {
+                k.WAN_POLYMORPH | k.SPE_POLYMORPH => if g.lvl.engr[q].kind != E_HEAD { g.lvl.engr[q].text = random_line(mut g, data.ENGRAVINGS); g.lvl.engr[q].read = false; if !g.blind() { g.pline("The engraving on the floor changes!") } },
+                k.WAN_CANCELLATION | k.SPE_CANCELLATION | k.WAN_MAKE_INVISIBLE => if g.lvl.engr[q].kind != E_HEAD { g.del_engr(g.u.x, g.u.y); if !g.blind() { g.pline("The engraving on the floor vanishes!") } },
+                k.WAN_TELEPORTATION | k.SPE_TELEPORT_AWAY => if g.lvl.engr[q].kind != E_HEAD { if g.random_spot() is .Some(p) { g.lvl.engr[q].x = p.x; g.lvl.engr[q].y = p.y; if !g.blind() { g.pline("The engraving on the floor vanishes!") } } },
+                k.WAN_STRIKING | k.SPE_FORCE_BOLT => g.wipe_engr(g.u.x, g.u.y, g.d(2, 4)),
+                _ => (),
+            }
+        }
+    }
+    learned
+}
+/// A loose stone from above.
+pub fn Game.rock_falls(mut g: Game, msg: str) fails { Stop } {
+    g.bad(msg)
+    let hard = if g.worn_i(k.W_ARMH) is .Some(q) { g.inv[q].is_metal() } else { false }
+    let r = g.mksobj(k.ROCK, false, false)
+    r.quan = 1
+    g.place(move r, g.u.x, g.u.y)
+    g.hit_physical(g.rnd(if hard { 2 } else { 6 }), "a falling rock")?
+}
+/// The effect of pointing a wand or spell at oneself. True if it became plain what it does.
+pub fn Game.zap_self(mut g: Game, otyp: i64, skilled: bool, ordinary: bool) -> bool fails { Stop } {
+    let him = if g.u.female { "herself" } else { "himself" }
+    let own = "!zapped $him with ${if ot(otyp).cls == k.WAND_CLASS { "a wand" } else { "a spell" }}"
+    match otyp {
+        k.WAN_STRIKING | k.SPE_FORCE_BOLT => { if g.prop(k.ANTIMAGIC) { g.pline("Boing!") } else { let d = if ordinary { g.bad("You bash yourself!"); g.d(2, 12) } else { g.d(2, 6) }; g.exercise(k.A_STR, false); g.losehp(d, own)? }; true }
+        k.WAN_LIGHTNING => { let d = g.d(12, 6); if !g.resists(k.SHOCK_RES) { g.bad("You shock yourself!"); g.exercise(k.A_CON, false) } else { g.pline("You zap yourself, but seem unharmed.") }; g.destroy_items(2, d)?; if !g.blind() { g.bad("You are blinded by the flash!"); g.make_blind(g.rnd(100), true) }; if !g.resists(k.SHOCK_RES) { g.losehp(d, own)? }; true }
+        k.SPE_FIREBALL => { g.bad("You explode a fireball on top of yourself!"); let d = g.d(6, 6); g.explode(g.u.x, g.u.y, 1, d, own, true)?; true }
+        k.WAN_FIRE | k.FIRE_HORN => { let d = g.d(12, 6); if g.resists(k.FIRE_RES) { g.pline("You feel rather warm.") } else { g.bad("You've set yourself afire!") }; g.burn_slime(); g.erode_armor(0); g.destroy_items(0, d)?; if !g.resists(k.FIRE_RES) { g.losehp(d, own)? }; true }
+        k.WAN_COLD | k.SPE_CONE_OF_COLD | k.FROST_HORN => { let d = g.d(12, 6); if g.resists(k.COLD_RES) { g.pline("You feel a little chill.") } else { g.bad("You imitate a popsicle!") }; g.destroy_items(1, d)?; if !g.resists(k.COLD_RES) { g.losehp(d, own)? }; true }
+        k.WAN_MAGIC_MISSILE | k.SPE_MAGIC_MISSILE => { if g.prop(k.ANTIMAGIC) { g.pline("The missiles bounce!") } else { g.bad("Idiot! You've shot yourself!"); let d = g.d(4, 6); g.losehp(d, own)? }; true }
+        k.WAN_POLYMORPH | k.SPE_POLYMORPH => if !g.prop(k.UNCHANGING) { g.polyself(- 1)?; true } else { false },
+        k.WAN_CANCELLATION | k.SPE_CANCELLATION => { g.cancel_self()?; true }
+        k.SPE_DRAIN_LIFE => { if !g.resists(k.DRAIN_RES) { g.lose_level("life drainage")? }; false }
+        k.WAN_MAKE_INVISIBLE => {
+            if g.worn_type(k.W_ARMC) == k.MUMMY_WRAPPING { g.pline("You feel rather itchy under your mummy wrapping."); return false }
+            let plain = !g.prop(k.INVIS) && !g.blind()
+            g.add_timeout(k.INVIS, g.rn1(15, 31))
+            if plain { g.pline(if g.sees_invis() { "Gee! All of a sudden, you can see right through yourself." } else { "Gee! All of a sudden, you can't see yourself." }) }
+            plain
+        }
+        k.WAN_SPEED_MONSTER => { g.good(if g.prop(k.FAST) { "Your legs get new energy." } else { "You are suddenly moving much faster." }); g.exercise(k.A_DEX, true); g.add_timeout(k.FAST, g.rn1(25, 50)); true }
+        k.WAN_SLEEP | k.SPE_SLEEP => { if g.resists(k.SLEEP_RES) { g.pline("You don't feel sleepy!") } else { g.alert(if ordinary { "The sleep ray hits you!" } else { "You fall asleep!" }); g.fall_asleep(g.rnd(50), true) }; true }
+        k.WAN_SLOW_MONSTER | k.SPE_SLOW_MONSTER => if g.innate(k.FAST) || g.timeout(k.FAST) > 0 { g.revoke(k.FAST, INTRINSIC); g.set_timeout(k.FAST, 0); g.bad(if g.prop(k.FAST) { "Your quickness feels less natural." } else { "You slow down." }); g.exercise(k.A_DEX, false); true } else { false },
+        k.WAN_TELEPORTATION | k.SPE_TELEPORT_AWAY => { g.teleport_hero(false)?; true }
+        k.WAN_DEATH | k.SPE_FINGER_OF_DEATH => {
+            if nonliving(g.form()) || demon(g.form()) { g.pline(if otyp == k.WAN_DEATH { "The wand shoots an apparently harmless beam at you." } else { "You seem no deader than before." }); return false }
+            g.alert("You irradiate yourself with pure energy!")
+            g.learn(otyp)
+            g.u.hp = 0
+            g.die(DIED, "!shot $him with a death ray")?
+            true
+        }
+        k.WAN_UNDEAD_TURNING | k.SPE_TURN_UNDEAD => {
+            if undead(g.form()) { g.bad("You frighten yourself!"); g.stun(g.timeout(k.STUNNED) + g.rnd(30), false) } else { g.pline("You shudder in dread.") }
+            let j: u64 = 0
+            while j < g.inv.len() { if g.inv[j].otyp == k.CORPSE { let o = g.take_inv(j); let m = o.mnum; let nm = g.yname(o); g.place(move o, g.u.x, g.u.y); if g.top_obj(g.u.x, g.u.y) is .Some(q) { if g.revive_floor(q) > 0 { g.pline("${cap(nm)} comes alive!") } else { let _ = m; let back = g.lift(q); let _ = g.addinv(move back); j += 1 } } } else { j += 1 } }
+            true
+        }
+        k.SPE_HEALING | k.SPE_EXTRA_HEALING => { let more = otyp == k.SPE_EXTRA_HEALING; g.heal(g.d(6, if more { 8 } else { 4 }), 0); if more || skilled { if g.timeout(k.BLINDED) > 0 { g.make_blind(0, false) } }; g.good("You feel ${if more { "much " } else { "" }}better."); true }
+        k.EXPENSIVE_CAMERA | k.WAN_LIGHT => { let d = 5 + g.rnd(25); if !g.blind() && !g.resists(k.BLND_RES) { g.bad("You are blinded by the flash!"); g.make_blind(d, true); true } else { false } }
+        k.WAN_OPENING | k.SPE_KNOCK => {
+            let done = false
+            if g.u.stuck != 0 { if g.mon_i(g.u.stuck) is .Some(i) { g.good("You are released from ${s_suffix(g.mon_nam(i))} grip.") }; g.u.stuck = 0; done = true }
+            if g.u.trap > 0 { g.good("You are released from the trap."); g.u.trap = 0; done = true }
+            for j in 0..g.inv.len() { if g.inv[j].is_box() && g.inv[j].locked { g.inv[j].locked = false; g.pline("Klick! Your ${g.xname(g.inv[j])} unlocks."); done = true } }
+            done
+        }
+        k.WAN_LOCKING | k.SPE_WIZARD_LOCK => {
+            let done = false
+            for j in 0..g.inv.len() { if g.inv[j].is_box() && !g.inv[j].locked { g.inv[j].locked = true; g.inv[j].broken = false; g.pline("Klunk! Your ${g.xname(g.inv[j])} locks."); done = true } }
+            done
+        }
+        k.WAN_PROBING => { for j in 0..g.inv.len() { g.inv[j].dknown = true; if g.inv[j].is_container() { g.inv[j].cknown = true; g.inv[j].lknown = true; for q in 0..g.inv[j].contents.len() { g.inv[j].contents[q].dknown = true } } }; g.pline("You feel a probing presence; your belongings are laid bare."); true }
+        k.SPE_STONE_TO_FLESH => {
+            if g.poly() && g.form() == k.PM_STONE_GOLEM { g.become(k.PM_FLESH_GOLEM, false)? }
+            if g.timeout(k.STONED) > 0 { g.make_stoned(0, "You feel limber!", "") }
+            for j in 0..g.inv.len() { if (g.inv[j].t().mat == k.MINERAL || g.inv[j].t().mat == k.GEMSTONE) && g.inv[j].art == 0 && g.inv[j].worn == 0 && g.inv[j].cls == k.GEM_CLASS { g.inv[j].otyp = k.MEATBALL; g.inv[j].cls = k.FOOD_CLASS; g.inv[j].age = g.moves } }
+            true
+        }
+        _ => false,
+    }
+}
+fn Game.cancel_self(mut g: Game) fails { Stop } {
+    g.bad(if g.poly() { "Your magic slips away." } else { "You are covered in sparkling lights!" }.replace("You are covered in sparkling lights!", "A black glow surrounds you as your magic fades."))
+    for j in 0..g.inv.len() { if g.inv[j].worn != 0 || g.one(3) { let o = std.mem.replace(mut g.inv[j], Obj {}); g.cancel_obj(mut o); g.inv[j] = move o } }
+    if g.prop(k.ANTIMAGIC) { g.update_worn(); g.after_change()?; return }
+    if g.poly() { if g.prop(k.UNCHANGING) { g.pline("Your amulet grows hot for a moment, then cools.") } else { g.rehumanize()? } }
+    g.update_worn()
+    g.after_change()?
+}
+
+// ---- digging with a ray -----------------------------------------------------------------
+
+fn Game.zap_dig(mut g: Game, ddx: i64, ddy: i64, dz: i64) fails { Stop } {
+    if g.u.swallowed {
+        if g.mon_i(g.u.stuck) is .Some(i) {
+            if !is_whirly(g.lvl.mons[i].num) { g.good("You pierce ${s_suffix(g.mon_nam(i))} ${if has_attack(g.lvl.mons[i].num, k.AT_ENGL) { "stomach" } else { "side" }} wall!"); g.lvl.mons[i].hp = if unique(g.lvl.mons[i].num) { (g.lvl.mons[i].hp + 1) / 2 } else { 1 }; g.expel(i) }
+        }
+        return
+    }
+    if dz != 0 {
+        if g.at_air() || g.at_water() || g.u.underwater { return }
+        if dz < 0 || g.stair_at(g.u.x, g.u.y) is .Some(_) {
+            if g.stair_at(g.u.x, g.u.y) is .Some(s) { if dz > 0 { g.pline("The beam bounces off the ${if s.ladder { "ladder" } else { "stairs" }} and hits the ceiling.") } }
+            g.rock_falls("You loosen a rock from the ceiling. It falls on your ${g.part("head")}!")?
+        } else { g.dig_hole(g.u.x, g.u.y, false, true)? }
+        return
+    }
+    let depth = g.rn1(18, 8)
+    let (x, y) = (g.u.x + ddx, g.u.y + ddy)
+    if g.u.trap > 0 && g.u.traptype == k.TT_PIT {
+        if isok(x, y) && !is_rock(g.typ(x, y)) && !g.is_liquid(x, y) && !is_furniture(g.typ(x, y)) && !is_pit(g.trap_kind(x, y)) { g.dig_hole(x, y, true, true)?; g.pline("You dig a pit in the floor next to you.") }
+        return
+    }
+    while depth > 0 {
+        depth -= 1
+        if !isok(x, y) { break }
+        let t = g.typ(x, y)
+        let nodig = g.lvl.tiles[tix(x, y)].nodig
+        if t == k.DBWALL { g.pline("The wall glows then fades."); break }
+        if g.door_shut(x, y) || t == k.SDOOR {
+            if t == k.SDOOR { g.set_typ(x, y, k.DOOR) } else if g.cansee(x, y) { g.pline("The door is razed!") }
+            g.shop_damage(x, y, 400, true)
+            g.watch_dig(x, y)
+            g.set_flags(x, y, k.D_NODOOR)
+            g.vision_stale = true
+            depth -= 2
+            if g.lvl.maze { break }
+        } else if g.lvl.maze {
+            if is_wall(t) || t == k.TREE || t == k.STONE || t == k.SCORR {
+                if nodig { if !g.blind() { g.pline(if is_wall(t) { "The wall glows then fades." } else if t == k.TREE { "The tree shudders but is unharmed." } else { "The rock glows then fades." }) } }
+                else { g.shop_damage(x, y, 200, true); g.set_typ(x, y, if t == k.STONE || t == k.SCORR { k.CORR } else { k.ROOM }); g.set_flags(x, y, 0); g.vision_stale = true }
+                break
+            }
+        } else if is_rock(t) {
+            if !g.may_dig(x, y) { break }
+            if is_wall(t) { g.shop_damage(x, y, 200, true); g.watch_dig(x, y); g.set_typ(x, y, if g.lvl.cavernous && !g.lvl.town { k.CORR } else { k.DOOR }); depth -= 2 }
+            else if t == k.TREE { g.set_typ(x, y, k.ROOM); depth -= 2 }
+            else { g.set_typ(x, y, k.CORR); depth -= 1 }
+            g.set_flags(x, y, 0)
+            g.vision_stale = true
+        }
+        x += ddx
+        y += ddy
+    }
+    g.settle_damage("dig into")?
+}
+
+// ---- changing objects -------------------------------------------------------------------
+
+/// Polymorphs one thing on the floor. False if it can't change.
+fn Game.poly_floor(mut g: Game, j: u64) -> bool {
+    let t = g.lvl.objs[j].otyp
+    if g.lvl.objs[j].art > 0 || t == k.WAN_POLYMORPH || t == k.SPE_POLYMORPH || t == k.POT_POLYMORPH || t == k.RIN_POLYMORPH || t == k.AMULET_OF_YENDOR || g.lvl.objs[j].is_unique() { return false }
+    g.u.conduct[C_POLYPILE] += 1
+    if t == k.BOULDER && g.lvl.sokoban { g.change_luck(- 1) }
+    let (x, y) = (g.lvl.objs[j].x, g.lvl.objs[j].y)
+    // A large pile tends to shudder out of existence, sometimes forming a golem.
+    let odds = if g.lvl.objs[j].cls == k.WAND_CLASS { 30 } else { 15 }
+    let n = g.objs_at(x, y).len().to_i64()
+    if g.rn2(100) < (if n > 4 { n * 100 / odds / 2 } else { 0 }) + (if g.lvl.objs[j].quan > 4 { g.lvl.objs[j].quan } else { 0 }) {
+        let o = g.lift(j)
+        if g.cansee(x, y) { g.pline("You feel shuddering vibrations.") }
+        g.golem_from(o, x, y)
+        return true
+    }
+    let o = g.lift(j)
+    let q = g.poly_obj(o, 0)
+    let boulder = t == k.BOULDER || q.otyp == k.BOULDER
+    g.drop_at(move q, x, y)
+    if boulder { g.vision_stale = true }
+    true
+}
+/// Enough of one material can come to life as a golem.
+fn Game.golem_from(mut g: Game, o: Obj, x: i64, y: i64) {
+    if o.weight() < 50 || g.rn2(4) != 0 { return }
+    let m = match o.t().mat { k.IRON | k.METAL | k.MITHRIL => k.PM_IRON_GOLEM, k.COPPER | k.SILVER | k.PLATINUM | k.GEMSTONE | k.MINERAL => if g.rn2(2) != 0 { k.PM_STONE_GOLEM } else { k.PM_CLAY_GOLEM }, k.FLESH | k.VEGGY => k.PM_FLESH_GOLEM, k.WOOD => k.PM_WOOD_GOLEM, k.LEATHER => k.PM_LEATHER_GOLEM, k.CLOTH => k.PM_ROPE_GOLEM, k.BONE => k.PM_SKELETON, k.GOLD => k.PM_GOLD_GOLEM, k.GLASS => k.PM_GLASS_GOLEM, k.PAPER => k.PM_PAPER_GOLEM, _ => k.PM_STRAW_GOLEM }
+    if g.makemon(m, x, y, MM_NOGRP) > 0 && g.cansee(x, y) { g.alert("Some ${o.t().mat_name()} vanishes, and ${an(mname(m))} rises from the pile!") }
+}
+fn data.ObjType.mat_name(t: data.ObjType) -> str { match t.mat { k.IRON => "iron", k.METAL => "metal", k.WOOD => "wood", k.LEATHER => "leather", k.CLOTH => "cloth", k.PAPER => "paper", k.GLASS => "glass", k.GOLD => "gold", k.BONE => "bone", k.FLESH => "flesh", _ => "matter" } }
+/// Changes one thing into another of its class, or into `id` when that is given.
+pub fn Game.poly_obj(mut g: Game, o: Obj, id: i64) -> Obj {
+    let r = Obj {}
+    if id > 0 { r = g.mksobj(id, false, false) }
+    else { for _ in 0..3 { r = g.mkobj(o.cls, false); if r.t().magic == o.t().magic { break } } }
+    r.quan = o.quan
+    r.nocharge = o.nocharge
+    r.let_ = o.let_
+    if r.cls == k.WAND_CLASS || r.cls == k.ARMOR_CLASS || r.cls == k.WEAPON_CLASS { r.spe = o.spe }
+    r.recharged = o.recharged
+    r.cursed = o.cursed
+    r.blessed = o.blessed
+    if r.can_erode() { r.ero = o.ero; r.ero2 = o.ero2; r.proof = o.proof }
+    r.contents = []
+    if r.quan > 1 && (!r.t().merge || id == 0 && r.quan > g.rn2(1000)) { r.quan = 1 }
+    match r.cls {
+        k.TOOL_CLASS => if r.otyp == k.MAGIC_LAMP { r.otyp = k.OIL_LAMP; r.age = 1500 } else if r.otyp == k.MAGIC_MARKER { r.recharged = 1 },
+        k.WAND_CLASS => { while r.otyp == k.WAN_WISHING || r.otyp == k.WAN_POLYMORPH { r.otyp = g.random_type(k.WAND_CLASS) }; if r.recharged < g.rn2(7) { r.recharged += 1 } }
+        k.POTION_CLASS => while r.otyp == k.POT_POLYMORPH { r.otyp = g.random_type(k.POTION_CLASS) },
+        k.SPBOOK_CLASS => { while r.otyp == k.SPE_POLYMORPH || r.otyp == k.SPE_BOOK_OF_THE_DEAD { r.otyp = g.random_type(k.SPBOOK_CLASS) }; r.use_n = o.use_n + 1; if r.use_n > 3 { r.otyp = k.SPE_BLANK_PAPER; r.use_n = g.rn2(r.use_n) } }
+        k.GEM_CLASS => if r.quan > g.rnd(4) && o.t().mat == k.MINERAL && r.t().mat != k.MINERAL { r.otyp = k.ROCK; r.quan = max(r.quan / 2, 1) },
+        _ => (),
+    }
+    r.dknown = false
+    r
+}
+/// Brings the corpse at a floor index back to life. Returns the monster's id, or 0.
+pub fn Game.revive_floor(mut g: Game, j: u64) -> i64 {
+    let o = g.lvl.objs[j].clone()
+    let m = o.mnum
+    if m < 0 || g.vit[m.to_u64()].gone & k.G_GENOD != 0 && !is_rider(m) { return 0 }
+    if mt(m).sym == k.S_EEL && !g.is_pool(o.x, o.y) && !g.is_liquid(o.x, o.y) { return 0 }
+    let (x, y) = (o.x, o.y)
+    let spot = if g.mon_at(x, y) is .Some(_) || g.u.x == x && g.u.y == y { let Some(p) = g.near_spot(x, y, m) else { return 0 }; p } else { Pos { x, y } }
+    if o.quan > 1 { g.lvl.objs[j].quan -= 1 } else { let _ = g.lift(j) }
+    let id = g.makemon(m, spot.x, spot.y, MM_NOINV | MM_NOGRP | MM_NOMSG)
+    if id == 0 { return 0 }
+    if g.mon_i(id) is .Some(i) {
+        g.lvl.mons[i].revived = true
+        if o.eaten > 0 && !is_rider(m) { let full = max(mt(m).nut, 1); g.lvl.mons[i].hp = max(g.lvl.mons[i].hpmax * o.eaten / full, 1) }
+        if o.name.len() > 0 { g.lvl.mons[i].name = o.name.clone() }
+        g.lvl.mons[i].hidden = false
+    }
+    id
+}
+
+// ---- drawbridges ------------------------------------------------------------------------
+
+/// The span belonging to a square on or beside a drawbridge.
+pub fn Game.bridge_near(g: Game, x: i64, y: i64) -> Option<Pos> {
+    let t = g.typ(x, y)
+    if t == k.DRAWBRIDGE_UP || t == k.DRAWBRIDGE_DOWN { return .Some(Pos { x, y }) }
+    for d in [0i64, 2, 4, 6] {
+        let (a, b) = (x + dx(d), y + dy(d))
+        if !isok(a, b) { continue }
+        let s = g.typ(a, b)
+        if s != k.DRAWBRIDGE_UP && s != k.DRAWBRIDGE_DOWN { continue }
+        let (c, e) = bridge_gate(a, b, g.flags(a, b) & k.DB_DIR)
+        if c == x && e == y { return .Some(Pos { x: a, y: b }) }
+    }
+    .None
+}
+pub fn Game.open_bridge(mut g: Game, x: i64, y: i64) fails { Stop } {
+    if g.typ(x, y) != k.DRAWBRIDGE_UP { return }
+    let (a, b) = bridge_gate(x, y, g.flags(x, y) & k.DB_DIR)
+    if g.cansee(x, y) || g.cansee(a, b) { g.pline("You see a drawbridge coming down!") } else { g.hear("chains rattling and gears turning.") }
+    g.set_typ(x, y, k.DRAWBRIDGE_DOWN)
+    g.set_typ(a, b, k.DOOR)
+    g.set_flags(a, b, k.D_NODOOR)
+    g.vision_stale = true
+    g.crush_at(x, y, "under a drawbridge")?
+    g.crush_at(a, b, "under a drawbridge")?
+    g.del_trap(x, y)
+    g.del_trap(a, b)
+}
+pub fn Game.close_bridge(mut g: Game, x: i64, y: i64) fails { Stop } {
+    if g.typ(x, y) != k.DRAWBRIDGE_DOWN { return }
+    let (a, b) = bridge_gate(x, y, g.flags(x, y) & k.DB_DIR)
+    if g.cansee(x, y) || g.cansee(a, b) { g.pline("You see a drawbridge going up!") } else { g.hear("chains rattling and gears turning.") }
+    g.set_typ(x, y, k.DRAWBRIDGE_UP)
+    g.set_typ(a, b, k.DBWALL)
+    g.set_flags(a, b, 0)
+    g.vision_stale = true
+    g.crush_at(a, b, "by a portcullis")?
+    g.fall_off_bridge(x, y)?
+}
+pub fn Game.destroy_bridge(mut g: Game, x: i64, y: i64) fails { Stop } {
+    let t = g.typ(x, y)
+    let f = g.flags(x, y)
+    let (a, b) = bridge_gate(x, y, f & k.DB_DIR)
+    let under = f & k.DB_UNDER
+    let lava = under == k.DB_LAVA
+    if g.cansee(x, y) || g.cansee(a, b) { g.pline(if t == k.DRAWBRIDGE_UP { "The portcullis of the drawbridge falls into the ${if lava { "lava" } else { "moat" }}!" } else { "The drawbridge collapses into the ${if lava { "lava" } else { "moat" }}." }) } else { g.hear(if under == k.DB_FLOOR || under == k.DB_ICE { "a loud *CRASH*!" } else { "a loud *SPLASH*!" }) }
+    g.set_typ(x, y, match under { k.DB_LAVA => k.LAVAPOOL, k.DB_ICE => k.ICE, k.DB_FLOOR => k.ROOM, _ => k.MOAT })
+    g.set_flags(x, y, 0)
+    g.set_typ(a, b, k.DOOR)
+    g.set_flags(a, b, k.D_NODOOR)
+    g.vision_stale = true
+    g.wake_near(x, y, 500, true)
+    for _ in 0..2 { let c = g.mksobj(k.IRON_CHAIN, true, false); g.drop_at(move c, a, b) }
+    if t == k.DRAWBRIDGE_UP || t == k.DRAWBRIDGE_DOWN { g.crush_at(a, b, "in the collapse of a drawbridge")?; g.fall_off_bridge(x, y)? }
+}
+/// Whoever stands here is hit by a moving bridge or gate, unless they jump clear.
+fn Game.crush_at(mut g: Game, x: i64, y: i64, how: str) fails { Stop } {
+    if g.mon_at(x, y) is .Some(i) {
+        if is_whirly(g.lvl.mons[i].num) || phaser(g.lvl.mons[i].num) { return }
+        if g.rnd(20) < g.lvl.mons[i].lev + 5 && g.near_spot(x, y, g.lvl.mons[i].num) is .Some(p) { g.put_mon(i, p.x, p.y); return }
+        if g.sees_mon(i) { g.pline("${g.Mon_nam(i)} is crushed $how!") } else { g.hear("a crushing sound.") }
+        g.lvl.mons[i].hp = 0
+        g.mon_killed(i, "")?
+        return
+    }
+    if x == g.u.x && y == g.u.y {
+        if phaser(g.form()) { return }
+        if g.acurr(k.A_DEX) * 3 > g.rnd(100) { if g.near_spot(x, y, g.form()) is .Some(p) { g.good("You spot the drawbridge in time and jump clear!"); g.place_hero(p.x, p.y); return } }
+        g.alert("You are crushed $how!")
+        g.u.hp = 0
+        g.die(CRUSHING, "!crushed $how")?
+    }
+}
+fn Game.fall_off_bridge(mut g: Game, x: i64, y: i64) fails { Stop } {
+    if g.mon_at(x, y) is .Some(i) {
+        if g.lvl.mons[i].flies() || !g.is_liquid(x, y) { return }
+        if g.near_spot(x, y, g.lvl.mons[i].num) is .Some(p) { if g.rn2(2) != 0 { g.put_mon(i, p.x, p.y); return } }
+        let _ = g.in_trouble(i)?
+        return
+    }
+    if x == g.u.x && y == g.u.y && !g.airborne() && g.is_liquid(x, y) { g.into_liquid()? }
+}

@@ -1,0 +1,407 @@
+/// Hit points, levels, afflictions, death, and what the hero carries.
+/// Part of a modified version of NetHack, 2026-12-28; see LICENSE.
+namespace nh
+
+pub const DIED: i64 = k.DIED
+pub const CHOKING: i64 = k.CHOKING
+pub const POISONING: i64 = k.POISONING
+pub const STARVING: i64 = k.STARVING
+pub const DROWNING: i64 = k.DROWNING
+pub const BURNING: i64 = k.BURNING
+pub const DISSOLVED: i64 = k.DISSOLVED
+pub const CRUSHING: i64 = k.CRUSHING
+pub const STONING: i64 = k.STONING
+pub const TURNED_SLIME: i64 = k.TURNED_SLIME
+pub const GENOCIDED: i64 = k.GENOCIDED
+pub const QUIT: i64 = k.QUIT
+pub const ESCAPED: i64 = k.ESCAPED
+pub const ASCENDED: i64 = k.ASCENDED
+
+/// Stops running, counting and long tasks.
+pub fn Game.halt(mut g: Game) { g.run = 0; g.multi = 0; g.stop = true }
+/// Interrupts a task that takes several turns.
+pub fn Game.interrupt(mut g: Game) {
+    if g.task is .Some(t) { let v = t.verb.clone(); if v.len() > 0 { g.pline("You stop $v.") }; g.task = .None }
+    g.halt()
+}
+pub fn Game.helpless_for(mut g: Game, n: i64, why: str, after: str) {
+    if n <= 0 { return }
+    if n > g.u.helpless { g.u.helpless = n; g.u.helpwhy = why.clone(); g.u.helpmsg = after.clone() }
+    g.task = .None
+    g.halt()
+}
+pub fn Game.fall_asleep(mut g: Game, n: i64, wakeup: bool) {
+    g.u.asleep = true
+    g.helpless_for(n, "sleeping", if wakeup { "You wake up." } else { "You can move again." })
+}
+pub fn Game.wake_hero(mut g: Game) { if g.u.asleep { g.u.helpless = 0; g.u.asleep = false; g.pline("You wake up.") } }
+
+/// Hurts the hero. `why` completes "killed by ..."; a leading '!' gives the whole phrase instead.
+pub fn Game.losehp(mut g: Game, n: i64, why: str) fails { Stop } {
+    if n <= 0 || g.u.invulnerable { return }
+    g.halt()
+    if g.poly() {
+        g.u.mh -= n
+        if g.u.mhmax < g.u.mh { g.u.mhmax = g.u.mh }
+        if g.u.mh < 1 { g.rehumanize()? }
+        return
+    }
+    g.u.hp -= n
+    if g.u.hp < 1 { g.u.hp = 0; g.pline("You die..."); g.die(DIED, why)? }
+    else if g.u.hp * 7 < g.u.hpmax && g.u.hpmax > 8 && g.moves > g.warned + 50 {
+        g.warned = g.moves
+        let who: str = if g.is_role(k.PM_VALKYRIE) || g.is_role(k.PM_WIZARD) { g.role_name() } else if g.is_race(k.PM_ELF) { "Elf" } else { "" }
+        if who.len() > 0 { g.hear("the wailing of the Banshee...") }
+        g.alert(if who.len() > 0 { "$who is about to die." } else { "Your life is slipping away!" })
+    }
+}
+pub fn Game.hit_physical(mut g: Game, n: i64, why: str) fails { Stop } { let d = if g.prop(k.HALF_PHDAM) { (n + 1) / 2 } else { n }; g.losehp(d, why)? }
+pub fn Game.hit_magical(mut g: Game, n: i64, why: str) fails { Stop } { let d = if g.prop(k.HALF_SPDAM) { (n + 1) / 2 } else { n }; g.losehp(d, why)? }
+pub fn Game.heal(mut g: Game, n: i64, more: i64) {
+    if g.poly() { g.u.mh += n; if g.u.mh > g.u.mhmax { g.u.mhmax += more; g.u.mh = min(g.u.mh, g.u.mhmax) }; return }
+    g.u.hp += n
+    if g.u.hp > g.u.hpmax { g.u.hpmax += more; g.u.hp = min(g.u.hp, g.u.hpmax) }
+}
+pub fn Game.hp_now(g: Game) -> i64 { if g.poly() { g.u.mh } else { g.u.hp } }
+pub fn Game.hp_max(g: Game) -> i64 { if g.poly() { g.u.mhmax } else { g.u.hpmax } }
+
+/// The end, unless an amulet says otherwise.
+pub fn Game.die(mut g: Game, how: i64, why: str) fails { Stop } {
+    if how <= GENOCIDED && g.worn_type(k.W_AMUL) == k.AMULET_OF_LIFE_SAVING {
+        g.alert("But wait...")
+        g.learn(k.AMULET_OF_LIFE_SAVING)
+        g.good("Your medallion ${if g.blind() { "feels warm" } else { "begins to glow" }}!")
+        if how == CHOKING { g.pline("You vomit ...") }
+        g.good("You feel much better!")
+        g.pline("The medallion crumbles to dust!")
+        if g.worn_i(k.W_AMUL) is .Some(i) { g.useup_all(i) }
+        let _ = g.adjattr(k.A_CON, - 1, true)
+        g.u.hpmax = max(g.u.hpmax, 10)
+        g.savelife()
+        if how != GENOCIDED { return }
+        g.pline("Unfortunately you are still genocided...")
+    }
+    if g.opts.wizard && how <= GENOCIDED { if !g.yes("Die?")? { g.pline("OK, so you don't die."); g.savelife(); return } }
+    let text: str = if why.len() > 0 && why.byte(0) == '!' { let r: view str = why[1..]; r.to_owned() } else {
+        let v: str = match how { k.CHOKING => "choked on", k.POISONING => "poisoned by", k.DROWNING => "drowned in", k.BURNING => "burned by", k.DISSOLVED => "dissolved in", k.CRUSHING => "crushed to death by", k.STONING => "petrified by", k.TURNED_SLIME => "turned to slime by", k.GENOCIDED => "genocided by", _ => "killed by" }
+        "$v $why"
+    }
+    if g.u.helpless > 0 && how <= GENOCIDED && g.u.helpwhy.len() > 0 { text.push(", while ${g.u.helpwhy}") }
+    g.finish(how, text)?
+}
+fn Game.savelife(mut g: Game) {
+    g.u.hp = g.u.hpmax
+    if g.u.hunger < 500 { g.u.hunger = 900; g.u.hstate = 1 }
+    g.set_timeout(k.SICK, 0); g.set_timeout(k.STONED, 0); g.set_timeout(k.SLIMED, 0); g.set_timeout(k.STRANGLED, 0)
+    g.u.helpless = 0
+    if g.u.swallowed { if g.mon_i(g.u.stuck) is .Some(i) { g.expel(i) } }
+    g.u.stuck = 0
+    g.u.swallowed = false
+    g.halt()
+}
+/// Works out the score and stops the game.
+pub fn Game.finish(mut g: Game, how: i64, text: str) fails { Stop } {
+    let deep = g.deepest()
+    let gold = max(g.gold() - g.u.gold0, 0)
+    if how < ESCAPED { gold -= gold / 10 }
+    let s = g.u.score + gold + 50 * (deep - 1) + (if deep > 20 { 1000 * min(deep - 20, 10) } else { 0 })
+    if how >= ESCAPED { for o in g.inv { if o.cls == k.GEM_CLASS && o.otyp < k.LUCKSTONE || o.cls == k.AMULET_CLASS || o.art > 0 { s += o.quan * (if o.art > 0 { arti(o.art).cost * 5 / 2 } else { o.t().cost }) } } }
+    if how == ASCENDED { s *= if g.u.align == g.u.align0 { 2 } else { 1 }; if g.u.align != g.u.align0 { s += s / 2 } }
+    for i in 0..g.inv.len() { let o = std.mem.replace(mut g.inv[i], Obj {}); o.known = true; o.dknown = true; o.bknown = true; o.rknown = true; o.cknown = true; o.lknown = true; g.info[o.otyp.to_u64()].known = true; g.inv[i] = move o }
+    g.over = .Some(Ending { how, text: text.clone(), killer: text.clone(), score: s, turn: g.moves, depth: g.depth(), won: how == ASCENDED })
+    g.halt()
+    fail Stop.Over
+}
+
+// ---- experience -------------------------------------------------------------------------
+
+pub fn exp_needed(l: i64) -> i64 { if l < 1 { 0 } else if l < 10 { 10 * (1 << l) } else if l < 20 { 10000 * (1 << (l - 10)) } else { 10000000 * (l - 19) } }
+fn adv(mut g: Game, a: data.Advance, lev: i64, xlev: i64) -> i64 {
+    if lev == 0 { a.fix + (if a.rnd > 0 { g.rnd(a.rnd) } else { 0 }) }
+    else if lev < xlev { a.lo_fix + (if a.lo_rnd > 0 { g.rnd(a.lo_rnd) } else { 0 }) }
+    else { a.hi_fix + (if a.hi_rnd > 0 { g.rnd(a.hi_rnd) } else { 0 }) }
+}
+pub fn Game.new_hp(mut g: Game) -> i64 {
+    let (r, c) = (g.role(), g.race())
+    let l = g.u.level
+    if g.u.hpinc.len() == 0 { l = 0 }
+    let n = adv(mut g, r.hp, l, r.xlev) + adv(mut g, c.hp, l, r.xlev)
+    if l > 0 { let con = g.acurr(k.A_CON); n += if con <= 5 { - 2 } else if con <= 6 { - 1 } else if con <= 14 { 0 } else if con <= 16 { 1 } else if con == 17 { 2 } else if con == 18 { 3 } else { 4 } }
+    n = max(n, 1)
+    if l > 0 { g.u.hpinc.push(n) }
+    n
+}
+pub fn Game.new_en(mut g: Game) -> i64 {
+    let (r, c) = (g.role(), g.race())
+    if g.u.eninc.len() == 0 && g.u.hpinc.len() == 0 { return max(adv(mut g, r.en, 0, r.xlev) + adv(mut g, c.en, 0, r.xlev), 1) }
+    let lo = g.u.level < r.xlev
+    let rn = if lo { r.en.lo_rnd + c.en.lo_rnd } else { r.en.hi_rnd + c.en.hi_rnd }
+    let fx = if lo { r.en.lo_fix + c.en.lo_fix } else { r.en.hi_fix + c.en.hi_fix }
+    let w = g.acurr(k.A_WIS) / 2
+    if rn > 0 { rn = w * rn / 10 }
+    let n = g.rn1(max(rn, 1), fx)
+    if g.is_role(k.PM_CLERIC) || g.is_role(k.PM_WIZARD) { n *= 2 } else if g.is_role(k.PM_HEALER) || g.is_role(k.PM_KNIGHT) { n = n * 3 / 2 } else if g.is_role(k.PM_BARBARIAN) || g.is_role(k.PM_VALKYRIE) { n = n * 3 / 4 }
+    n = max(n, 1)
+    g.u.eninc.push(n)
+    n
+}
+pub fn Game.gain_level(mut g: Game, by_exp: bool) {
+    if !by_exp { g.good("You feel more experienced.") }
+    if g.u.level < 30 {
+        let h = g.new_hp()
+        let e = g.new_en()
+        if g.poly() { let b = g.rnd(8); g.u.mhmax += b; g.u.mh += b }
+        g.u.hpmax += h; g.u.hp += h
+        g.u.enmax += e; g.u.en += e
+        if by_exp { g.u.exp = min(g.u.exp, exp_needed(g.u.level + 1) - 1) } else { g.u.exp = exp_needed(g.u.level) }
+        g.u.level += 1
+        g.good("Welcome ${if g.u.level > g.u.levelmax { "" } else { "back " }}to experience level ${g.u.level}.")
+        if g.u.level > g.u.levelmax { g.u.levelmax = g.u.level }
+        g.level_powers(g.u.level - 1, g.u.level)
+        g.u.score += 0
+    }
+}
+pub fn Game.more_exp(mut g: Game, e: i64, bonus: i64) {
+    g.u.exp += e
+    g.u.score += 4 * e + bonus
+    while g.u.level < 30 && g.u.exp >= exp_needed(g.u.level) { g.gain_level(true) }
+}
+/// Loses a level. An empty `why` means it cannot kill.
+pub fn Game.lose_level(mut g: Game, why: str) fails { Stop } {
+    if g.resists(k.DRAIN_RES) && why.len() > 0 { return }
+    if g.u.level > 1 { g.bad("Goodbye level ${g.u.level}."); g.level_powers(g.u.level, g.u.level - 1); g.u.level -= 1 }
+    else if why.len() > 0 { g.u.hp = 0; g.die(DIED, why)? }
+    let h = g.u.hpinc.len()
+    if h > 0 { g.u.hpmax = max(g.u.hpmax - g.u.hpinc[h - 1], 1); g.u.hpinc.truncate(h - 1) }
+    let e = g.u.eninc.len()
+    if e > 0 { g.u.enmax = max(g.u.enmax - g.u.eninc[e - 1], 0); g.u.eninc.truncate(e - 1) }
+    g.u.hp = clamp(g.u.hp, 1, g.u.hpmax)
+    g.u.en = clamp(g.u.en, 0, g.u.enmax)
+    if g.u.exp > 0 { g.u.exp = exp_needed(g.u.level) - 1 }
+}
+/// Intrinsics that roles and races grow into: (role or race, level, property, gained, lost).
+const GROW: [(i64, i64, i64, str, str); 45] = [
+    (k.PM_ARCHEOLOGIST, 1, k.STEALTH, "", ""), (k.PM_ARCHEOLOGIST, 1, k.FAST, "", ""), (k.PM_ARCHEOLOGIST, 10, k.SEARCHING, "perceptive", ""),
+    (k.PM_BARBARIAN, 1, k.POISON_RES, "", ""), (k.PM_BARBARIAN, 7, k.FAST, "quick", "slow"), (k.PM_BARBARIAN, 15, k.STEALTH, "stealthy", ""),
+    (k.PM_CAVE_DWELLER, 7, k.FAST, "quick", "slow"), (k.PM_CAVE_DWELLER, 15, k.WARNING, "sensitive", ""),
+    (k.PM_HEALER, 1, k.POISON_RES, "", ""), (k.PM_HEALER, 15, k.SLEEP_RES, "alert", "tired"),
+    (k.PM_KNIGHT, 7, k.FAST, "quick", "slow"),
+    (k.PM_MONK, 1, k.FAST, "", ""), (k.PM_MONK, 1, k.SLEEP_RES, "", ""), (k.PM_MONK, 1, k.SEE_INVIS, "", ""), (k.PM_MONK, 3, k.POISON_RES, "healthy", ""), (k.PM_MONK, 5, k.STEALTH, "stealthy", ""), (k.PM_MONK, 7, k.WARNING, "sensitive", ""), (k.PM_MONK, 9, k.SEARCHING, "perceptive", "unaware"), (k.PM_MONK, 11, k.FIRE_RES, "cool", "warmer"), (k.PM_MONK, 13, k.COLD_RES, "warm", "cooler"), (k.PM_MONK, 15, k.SHOCK_RES, "insulated", "conductive"), (k.PM_MONK, 17, k.TELEPORT_CONTROL, "controlled", "uncontrolled"),
+    (k.PM_CLERIC, 15, k.WARNING, "sensitive", ""), (k.PM_CLERIC, 20, k.FIRE_RES, "cool", "warmer"),
+    (k.PM_RANGER, 1, k.SEARCHING, "", ""), (k.PM_RANGER, 7, k.STEALTH, "stealthy", ""), (k.PM_RANGER, 15, k.SEE_INVIS, "", ""),
+    (k.PM_ROGUE, 1, k.STEALTH, "", ""), (k.PM_ROGUE, 10, k.SEARCHING, "perceptive", ""), (k.PM_ROGUE, 15, k.TELEPORT_CONTROL, "controlled", "uncontrolled"),
+    (k.PM_SAMURAI, 1, k.FAST, "", ""), (k.PM_SAMURAI, 15, k.STEALTH, "stealthy", ""),
+    (k.PM_TOURIST, 10, k.SEARCHING, "perceptive", ""), (k.PM_TOURIST, 20, k.POISON_RES, "hardy", ""),
+    (k.PM_VALKYRIE, 1, k.COLD_RES, "", ""), (k.PM_VALKYRIE, 3, k.STEALTH, "stealthy", ""), (k.PM_VALKYRIE, 7, k.FAST, "quick", "slow"),
+    (k.PM_WIZARD, 15, k.WARNING, "sensitive", ""), (k.PM_WIZARD, 17, k.TELEPORT_CONTROL, "controlled", "uncontrolled"),
+    (k.PM_DWARF, 1, k.INFRAVISION, "", ""), (k.PM_ELF, 1, k.INFRAVISION, "", ""), (k.PM_ELF, 4, k.SLEEP_RES, "awake", "tired"), (k.PM_GNOME, 1, k.INFRAVISION, "", ""), (k.PM_ORC, 1, k.INFRAVISION, "", ""), (k.PM_ORC, 1, k.POISON_RES, "", ""),
+]
+pub fn Game.level_powers(mut g: Game, old: i64, new: i64) {
+    let (r, c) = (g.role().mnum, g.race().mnum)
+    for q in GROW {
+        if q.0 == 0 || q.0 != r && q.0 != c { continue }
+        let src = if q.0 == r { FROM_EXPER } else { FROM_RACE }
+        if old < q.1 && new >= q.1 { let had = g.prop(q.2); g.grant(q.2, src); if !had && q.3.len() > 0 { g.good("You feel ${q.3}!") } }
+        else if old >= q.1 && new < q.1 { g.revoke(q.2, src); if !g.prop(q.2) && q.4.len() > 0 { g.bad("You feel ${q.4}!") } }
+    }
+}
+
+// ---- afflictions ------------------------------------------------------------------------
+
+pub fn Game.confuse(mut g: Game, n: i64, quiet: bool) {
+    let was = g.confused()
+    g.set_timeout(k.CONFUSION, n)
+    if n == 0 && was && !quiet { g.good("You feel less ${if g.hallu() { "trippy" } else { "confused" }} now.") }
+}
+pub fn Game.stun(mut g: Game, n: i64, quiet: bool) {
+    let was = g.stunned()
+    g.set_timeout(k.STUNNED, n)
+    if quiet { return }
+    if n == 0 && was { g.good("You feel ${if g.hallu() { "less wobbly" } else { "a bit steadier" }} now.") } else if n > 0 && !was { g.bad("You ${if g.u.steed > 0 { "wobble in the saddle" } else { "stagger" }}...") }
+}
+pub fn Game.make_blind(mut g: Game, n: i64, quiet: bool) {
+    let was = g.blind()
+    g.set_timeout(k.BLINDED, n)
+    let is = g.blind()
+    if was != is { g.vision_stale = true; if !quiet { if is { g.bad(if g.hallu() { "Oh, bummer! Everything is dark! Help!" } else { "A cloud of darkness falls upon you." }) } else { g.good(if g.hallu() { "Far out! A light show!" } else { "You can see again." }) } }; g.halt() }
+}
+pub fn Game.hallucinate(mut g: Game, n: i64, quiet: bool) {
+    let was = g.hallu()
+    g.set_timeout(k.HALLUC, n)
+    let is = g.hallu()
+    if was != is && !quiet { if is { g.pline("Oh wow!  Everything ${if g.blind() { "feels" } else { "looks" }} so cosmic!") } else { g.pline("Everything ${if g.blind() { "feels" } else { "looks" }} SO boring now.") } }
+}
+pub fn Game.make_deaf(mut g: Game, n: i64) { let was = g.deaf(); g.set_timeout(k.DEAF, n); if was && n == 0 && !g.deaf() { g.pline("You can hear again.") } else if !was && n > 0 { g.pline("You are unable to hear anything.") } }
+pub fn Game.make_sick(mut g: Game, n: i64, cause: str, food: bool) {
+    if n > 0 {
+        if g.resists(k.SICK_RES) { return }
+        let was = g.timeout(k.SICK) > 0
+        g.bad(if was { "You feel much worse." } else { "You feel deathly sick." })
+        g.set_timeout(k.SICK, if was { max(g.timeout(k.SICK) / 2, 1) } else { n })
+        g.u.sickcause = cause.clone()
+        g.u.sickfood = food
+        g.exercise(k.A_CON, false)
+    } else if g.timeout(k.SICK) > 0 { g.set_timeout(k.SICK, 0); g.good("What a relief!") }
+}
+pub fn Game.make_slimed(mut g: Game, n: i64, msg: str) { if (g.timeout(k.SLIMED) > 0) != (n > 0) { g.set_timeout(k.SLIMED, n); if msg.len() > 0 { g.say(if n > 0 { .Alert } else { .Good }, msg) } } }
+pub fn Game.make_stoned(mut g: Game, n: i64, msg: str, why: str) { if (g.timeout(k.STONED) > 0) != (n > 0) { g.set_timeout(k.STONED, n); if n > 0 { g.killer = why.clone() }; if msg.len() > 0 { g.say(if n > 0 { .Alert } else { .Good }, msg) } } }
+pub fn Game.make_vomiting(mut g: Game, n: i64, quiet: bool) { let was = g.prop(k.VOMITING); g.set_timeout(k.VOMITING, n); if n == 0 && was && !quiet { g.good("You feel much less nauseated now.") } }
+
+/// Poison: may cost an attribute, hit points or a life.
+pub fn Game.poisoned(mut g: Game, what: str, attr: i64, why: str, fatal: i64, thrown: bool) fails { Stop } {
+    if what.len() > 0 && !g.blind() { g.bad("${cap(what)} ${if what.ends_with("s") && !what.ends_with("ss") { "were" } else { "was" }} poisoned!") }
+    if g.resists(k.POISON_RES) { if what == "blast" { g.pline("The poison doesn't seem to affect you.") } else { g.good("The poison doesn't seem to affect you.") }; return }
+    let i = if fatal <= 0 { 1 } else { g.rn2(fatal + (if thrown { 20 } else { 0 })) }
+    if i == 0 && attr != k.A_CHA { g.u.hp = 0; g.alert("The poison was deadly..."); g.die(POISONING, why)? }
+    else if i > 5 { let n = if thrown { g.rnd(6) } else { g.rn1(5, 6) }; g.losehp(n, why)? }
+    else { let n = if thrown { 1 } else { g.rn1(3, 3) }; g.lose_attr(attr, n, why)? }
+}
+const LOSS_MSG: [str; 6] = ["You feel weaker.", "Your brain is on fire.", "Your judgement is impaired.", "Your muscles won't obey you.", "You feel very sick.", "You break out in hives."]
+pub fn Game.lose_attr(mut g: Game, a: i64, n: i64, why: str) fails { Stop } {
+    let j = a.to_u64()
+    if g.adjattr(a, - n, true) { g.bad(LOSS_MSG[j]) }
+    else if a == k.A_STR { g.bad(LOSS_MSG[j]); g.losehp(g.rn1(4, 3), why)? }
+}
+pub fn Game.vomit(mut g: Game) { g.make_sick(0, "", true); g.pline("You vomit."); g.helpless_for(2, "vomiting", "You're done throwing up."); g.u.hunger -= 20 }
+
+/// Changes how the gods see the hero.
+pub fn Game.adjalign(mut g: Game, n: i64) { let lim = 14 + g.moves / 200; g.u.record = if n < 0 { g.u.record + n } else { min(g.u.record + n, max(lim, g.u.record)) } }
+pub fn Game.change_luck(mut g: Game, n: i64) { g.u.luck = clamp(g.u.luck + n, - 10, 10) }
+/// Awakens monsters near the hero.
+pub fn Game.wake_nearby(mut g: Game) { let r = g.u.level * 20; g.wake_near(g.u.x, g.u.y, r, true) }
+pub fn Game.wake_near(mut g: Game, x: i64, y: i64, d: i64, mine: bool) {
+    for i in 0..g.lvl.mons.len() {
+        if g.lvl.mons[i].hp > 0 && (d == 0 || dist2(g.lvl.mons[i].x, g.lvl.mons[i].y, x, y) < d) {
+            g.lvl.mons[i].sleeping = false
+            g.lvl.mons[i].wait = false
+            if mine && g.lvl.mons[i].tame > 0 { if g.lvl.mons[i].edog is .Some(e) { let f = e; f.whistle = g.moves; g.lvl.mons[i].edog = .Some(f) } }
+        }
+    }
+}
+
+// ---- the pack ---------------------------------------------------------------------------
+
+pub fn Game.gold(g: Game) -> i64 { let n: i64 = 0; for o in g.inv { if o.cls == k.COIN_CLASS { n += o.quan } }; n }
+pub fn Game.take_gold(mut g: Game, n: i64) -> i64 {
+    for i in 0..g.inv.len() { if g.inv[i].cls == k.COIN_CLASS { let m = min(n, g.inv[i].quan); g.inv[i].quan -= m; if g.inv[i].quan == 0 { let _ = take_at(mut g.inv, i) }; return m } }
+    0
+}
+pub fn Game.give_gold(mut g: Game, n: i64) { if n > 0 { let o = g.mksobj(k.GOLD_PIECE, false, false); o.quan = n; let _ = g.addinv(move o) } }
+pub fn Game.inv_let(g: Game, c: u8) -> Option<u64> { for i in 0..g.inv.len() { if g.inv[i].let_ == c { return .Some(i) } }; .None }
+pub fn Game.inv_full(g: Game) -> bool { let n: i64 = 0; for o in g.inv { if o.cls != k.COIN_CLASS { n += 1 } }; n >= 52 }
+fn Game.free_letter(mut g: Game) -> u8 {
+    for j in 0..52u8 { let c: u8 = if j < 26 { 'a' + j } else { 'A' + (j - 26) }; if g.inv_let(c) is .None { return c } }
+    '#'
+}
+/// Adds to the pack, merging stacks, and returns the index.
+pub fn Game.addinv(mut g: Game, move o: Obj) -> u64 {
+    o.x = 0; o.y = 0; o.worn = 0; o.thrown = false
+    if !g.blind() { o.dknown = true }
+    if o.nocharge { o.nocharge = false }
+    if o.art > 0 && o.is_quest_art() && o.art == g.role().arti { g.u.questart = true; if !g.u.qgot && o.art == g.role().arti { g.u.qgot = true; g.quest_note("gotit") } }
+    if o.otyp == k.AMULET_OF_YENDOR { g.achieve(k.ACH_AMUL) } else if o.otyp == k.BELL_OF_OPENING { g.achieve(k.ACH_BELL) } else if o.otyp == k.CANDELABRUM_OF_INVOCATION { g.achieve(k.ACH_CNDL) } else if o.otyp == k.SPE_BOOK_OF_THE_DEAD { g.achieve(k.ACH_BOOK) }
+    if o.use_n == 77 { o.use_n = 0; g.achieve(if g.lvl.id.dnum == DN_SOKO { k.ACH_SOKO_PRIZE } else { k.ACH_MINE_PRIZE }) }
+    for i in 0..g.inv.len() {
+        if g.can_merge(g.inv[i], o) || g.inv[i].worn & k.W_QUIVER != 0 && g.inv[i].otyp == o.otyp && g.can_merge(o, g.inv[i]) {
+            g.inv[i].quan += o.quan
+            if o.known { g.inv[i].known = true }
+            if o.bknown { g.inv[i].bknown = true }
+            g.lastobj = g.inv[i].id
+            g.update_worn()
+            return i
+        }
+    }
+    if o.cls == k.COIN_CLASS { o.let_ = '$' } else if o.let_ == 0 || o.let_ == '$' || g.inv_let(o.let_) is .Some(_) { o.let_ = g.free_letter() }
+    g.lastobj = o.id
+    g.inv.push(move o)
+    g.sort_inv()
+    g.update_worn()
+    g.inv_by_id(g.lastobj) ?? 0
+}
+fn inv_key(o: Obj) -> i64 { let c = o.let_.to_i64(); if o.let_ == '$' { 0 } else if o.let_ >= 'a' { c } else { c + 100 } }
+fn Game.sort_inv(mut g: Game) { let j = g.inv.len() - 1; while j > 0 && inv_key(g.inv[j - 1]) > inv_key(g.inv[j]) { let o = std.mem.replace(mut g.inv[j - 1], Obj {}); let p = std.mem.replace(mut g.inv[j], move o); g.inv[j - 1] = move p; j -= 1 } }
+/// Takes a whole stack out of the pack.
+pub fn Game.take_inv(mut g: Game, i: u64) -> Obj {
+    let o = take_at(mut g.inv, i)
+    if o.worn & k.W_WEP != 0 && g.u.twoweap { g.u.twoweap = false }
+    o.worn = 0
+    g.update_worn()
+    o
+}
+/// Takes `n` of a stack out of the pack.
+pub fn Game.take_some(mut g: Game, i: u64, n: i64) -> Obj {
+    if n <= 0 || n >= g.inv[i].quan { return g.take_inv(i) }
+    let o = std.mem.replace(mut g.inv[i], Obj {})
+    let r = g.split(mut o, n)
+    r.let_ = 0
+    g.inv[i] = move o
+    r
+}
+/// Uses up one of a stack.
+pub fn Game.useup(mut g: Game, i: u64) { if g.inv[i].quan > 1 { g.inv[i].quan -= 1; g.bill_used(i, 1) } else { g.useup_all(i) } }
+pub fn Game.useup_all(mut g: Game, i: u64) { g.bill_used(i, g.inv[i].quan); let _ = g.take_inv(i) }
+pub fn Game.useup_id(mut g: Game, id: i64) { if g.inv_by_id(id) is .Some(i) { g.useup(i) } }
+/// Announces something in the pack, as after picking it up.
+pub fn Game.prinv(mut g: Game, i: u64) { let c: str = ""; c.push_byte(g.inv[i].let_); g.pline("$c - ${g.doname(g.inv[i])}.") }
+/// Gives the hero something, dropping it when there is no room.
+pub fn Game.hand_over(mut g: Game, move o: Obj, msg: str) {
+    if g.inv_full() && o.cls != k.COIN_CLASS || g.burden_with(o.weight()) > max(g.burden(), 1) {
+        if msg.len() > 0 { g.pline(msg) }
+        g.pline("You can't hold on to it, and it falls to the floor.")
+        g.place(move o, g.u.x, g.u.y)
+    } else { let i = g.addinv(move o); g.prinv(i) }
+}
+pub fn Game.achieve(mut g: Game, a: i64) { if !g.u.achieve.contains(a) { g.u.achieve.push(a); g.good("Achievement: ${achievement(a)}.") } }
+pub fn achievement(a: i64) -> str {
+    match a { k.ACH_BELL => "acquired the Bell of Opening", k.ACH_HELL => "entered Gehennom", k.ACH_CNDL => "acquired the Candelabrum of Invocation", k.ACH_BOOK => "acquired the Book of the Dead", k.ACH_INVK => "performed the invocation", k.ACH_AMUL => "acquired The Amulet of Yendor", k.ACH_ENDG => "reached the elemental planes", k.ACH_ASTR => "reached the Astral Plane", k.ACH_UWIN => "ascended", k.ACH_MINE_PRIZE => "completed the Gnomish Mines", k.ACH_SOKO_PRIZE => "completed Sokoban", k.ACH_MEDU => "killed Medusa", k.ACH_MINE => "entered the Gnomish Mines", k.ACH_TOWN => "reached Minetown", k.ACH_SHOP => "entered a shop", k.ACH_TMPL => "entered a temple", k.ACH_ORCL => "consulted the Oracle", k.ACH_NOVL => "read from a Discworld novel", k.ACH_SOKO => "entered Sokoban", k.ACH_BGRM => "entered the Big Room", k.ACH_TUNE => "learned the castle drawbridge's tune", _ => "something noteworthy" }
+}
+/// Rust, fire, rot or acid works on something carried. Returns true if it had any effect.
+/// `kind`: 0 burn, 1 rust, 2 rot, 3 corrode.
+pub fn Game.erode(mut g: Game, i: u64, kind: i64, destroy: bool) -> bool {
+    let sub = match kind { 0 => g.inv[i].flammable(), 1 => g.inv[i].rusts(), 2 => g.inv[i].rottable(), _ => g.inv[i].corrodes() }
+    let word: str = match kind { 0 => "smolder", 1 => "rust", 2 => "rot", _ => "corrode" }
+    if g.inv[i].greased { if g.one(2) { g.inv[i].greased = false; g.pline("The grease dissolves.") }; return false }
+    if !sub || !g.inv[i].can_erode() { return false }
+    let n = g.tname(g.inv[i])
+    if g.inv[i].proof || g.inv[i].blessed && g.rnl(4) == 0 { if g.inv[i].proof { g.inv[i].rknown = true }; return false }
+    let e = if kind == 0 || kind == 1 { g.inv[i].ero } else { g.inv[i].ero2 }
+    if e < 3 {
+        g.bad("Your $n ${g.inv[i].v(word)}${if e + 1 == 3 { " completely" } else if e > 0 { " further" } else { "" }}!")
+        if kind == 0 || kind == 1 { g.inv[i].ero = e + 1 } else { g.inv[i].ero2 = e + 1 }
+        g.update_worn()
+        return true
+    }
+    if destroy && g.inv[i].art == 0 { g.bad("Your $n ${if kind == 0 { "burns away" } else if kind == 2 { "rots away" } else { "falls apart" }}!"); g.useup_all(i); return true }
+    false
+}
+/// Picks a random worn piece in reach of a splash or a flame and erodes it.
+pub fn Game.erode_armor(mut g: Game, kind: i64) {
+    for _ in 0..20 {
+        let m: i64 = match g.rn2(5) { 0 => k.W_ARMH, 1 => if g.wears(k.W_ARMC) { k.W_ARMC } else if g.wears(k.W_ARM) { k.W_ARM } else { k.W_ARMU }, 2 => k.W_ARMS, 3 => k.W_ARMG, _ => k.W_ARMF }
+        if g.worn_i(m) is .Some(i) { let _ = g.erode(i, kind, false); return }
+        if m == k.W_ARMU { return }
+    }
+}
+/// Fire, frost and shock break what the hero carries: 0 fire, 1 cold, 2 shock.
+pub fn Game.destroy_items(mut g: Game, kind: i64, dmg: i64) fails { Stop } {
+    let hurt: Vec<(i64, i64)> = []
+    for o in g.inv {
+        let hit = match kind { 0 => o.cls == k.POTION_CLASS && o.otyp != k.POT_OIL || o.cls == k.SCROLL_CLASS && o.otyp != k.SCR_FIRE || o.cls == k.SPBOOK_CLASS && o.otyp != k.SPE_FIREBALL && o.otyp != k.SPE_BOOK_OF_THE_DEAD || o.otyp == k.GLOB_OF_GREEN_SLIME, 1 => o.cls == k.POTION_CLASS && o.otyp != k.POT_OIL, _ => o.cls == k.WAND_CLASS && o.otyp != k.WAN_LIGHTNING }
+        if hit && o.art == 0 { hurt.push((o.id, o.quan)) }
+    }
+    let _ = dmg
+    for (id, q) in hurt {
+        let n: i64 = 0
+        for _ in 0..q { if g.one(3) { n += 1 } }
+        if n == 0 { continue }
+        let Some(i) = g.inv_by_id(id) else { continue }
+        let cls = g.inv[i].cls
+        let what = if q > 1 { if n == q { "All of your ${g.xname(g.inv[i])}" } else if n == 1 { "One of your ${g.xname(g.inv[i])}" } else { "Some of your ${g.xname(g.inv[i])}" } } else { "Your ${g.xname(g.inv[i])}" }
+        let how: str = if kind == 0 { if cls == k.POTION_CLASS { "boil and explode" } else { "catch fire and burn" } } else if kind == 1 { "freeze and shatter" } else { "break apart and explode" }
+        g.bad("$what ${if n > 1 { how } else { how.replace("boil and explode", "boils and explodes").replace("catch fire and burn", "catches fire and burns").replace("freeze and shatter", "freezes and shatters").replace("break apart and explode", "breaks apart and explodes") }}!")
+        for _ in 0..n { if g.inv_by_id(id) is .Some(j) { g.useup(j) } }
+        let d = if kind == 0 { if cls == k.POTION_CLASS { g.d(n, 6) } else { n } } else if kind == 1 { g.d(n, 4) } else { g.d(n, 10) }
+        if kind == 2 && g.resists(k.SHOCK_RES) || kind == 0 && g.resists(k.FIRE_RES) && cls != k.POTION_CLASS { continue }
+        g.losehp(d, if kind == 0 { if cls == k.POTION_CLASS { "boiling potions" } else { "burning papers" } } else if kind == 1 { "shattered potions" } else { "an exploding wand" })?
+    }
+}
